@@ -1,0 +1,30 @@
+# ESLyric for AIMP
+
+仿 foobar2000 [ESLyric](https://github.com/ESLyric/release) 的 AIMP 桌面歌詞外掛。獨立重寫，與 ESLyric 及 AIMP 官方無關。
+
+適用 32 位元的 AIMP 5.40（Windows 10 以上）。
+
+## 功能
+
+- 桌面歌詞：暫停時自動隱藏、卡拉 OK 逐字、顯示／隱藏動畫、字型與顏色即時預覽
+- 沒有歌詞時自動搜尋並儲存（網易雲、LRCLIB、ESLyric 的 JavaScript 搜尋腳本），優先選「原文＋中文翻譯」
+- 手動搜尋視窗：列出所有來源的結果，可預覽後再選
+- 播放清單右鍵選單「ESLyric 歌詞」：搜尋、批次補齊、重新搜尋、寫入歌曲標籤、開啟歌詞檔
+- 歌詞可存到歌詞資料夾、歌曲旁邊，或歌曲檔案的標籤
+- 調整歌詞時間：歌詞上按右鍵，或 Shift + 滾輪（每格 0.5 秒，停手 5 秒後存檔）
+
+## 安裝
+
+用 AIMP 開啟 `aimp_eslyric.aimppack`，重新啟動 AIMP。設定在 AIMP「選項」視窗的 ESLyric 頁。
+
+ESLyric 搜尋腳本不包含在內，請自行放到設定頁顯示的腳本資料夾。
+
+## 建置
+
+1. 安裝 Visual Studio Build Tools 2022（C++）與 Windows SDK。
+2. 從 [AIMP 官方網站](https://www.aimp.ru) 下載 SDK（5.02 build 2360），把 C++ 標頭檔（`api*.h`）放到 `sdk/`。
+3. 執行 `build.cmd`，輸出在 `build/`，並會跑自我測試。
+
+## 第三方
+
+- [QuickJS-ng](https://github.com/quickjs-ng/quickjs)（MIT，見 `third_party/quickjs/LICENSE`）
