@@ -44,7 +44,7 @@ template <class T> struct Object : T {
 // New lyrics source: put an ESLyric script in the scripts folder (kScripts lists them). Built-in ones: a row here, a flag in Options, a call in Finder::BuiltIn.
 enum Kind { kCheck, kCombo, kSpin, kColor, kText, kFolder, kFont, kMemo, kButton, kScripts };
 enum Opt {
-	oShow, oTopMost, oHideNoLyrics, oHidePaused, oHideFull, oAnim, oAnimMs, oLocked, oTwoLines, oShowRef, oAlign1, oAlign2, oKaraoke, oFps, oWidth, oResetPos,
+	oShow, oTopMost, oHideNoLyrics, oHidePaused, oHideFull, oAnim, oAnimMs, oLocked, oTwoLines, oShowRef, oAlign1, oAlign2, oKaraoke, oFps, oWidth, oLineAnim, oLineDir, oLineMs, oResetPos,
 	oFontName, oFontSize, oBold, oItalic, oColHi, oColUnplayed, oColRow2, oEffect, oEffColor, oEffWidth, oLineGap, oHoverColor, oHoverAlpha,
 	oAutoSearch, oLocalFirst, oSrcFile, oSrcTag, oSrc163, oSrcLrclib, oScripts, oScriptDir, oOpenScripts, oMinScore, oFolder, oSubDirs, oSkipSongs,
 	oConvert, oConvertRef, oBlank, oLineFilter,
@@ -68,6 +68,9 @@ inline const Def kDefs[oCount] = {
 	{ L"Karaoke", kCombo, 0, L"卡拉OK模式", 0, 0, 0, L"關|當顯示增強型歌詞時開啟|總是開啟" },
 	{ L"Fps", kSpin, 0, L"卡拉OK渲染幀率", 30, 10, 60 },
 	{ L"Width", kSpin, 0, L"寬度（螢幕的 %）", 70, 20, 100 },
+	{ L"LineAnim", kCombo, 0, L"歌詞切換動畫", 1, 0, 0, L"無|平滑|淡入淡出" },
+	{ L"LineDir", kCombo, 0, L"平滑方向", 0, 0, 0, L"向上|向下|向左|向右" },
+	{ L"LineMs", kSpin, 0, L"歌詞切換時間（毫秒）", 300, 50, 2000 },
 	{ L"", kButton, 0, L"重設位置" },
 
 	{ L"FontName", kFont, 1, L"字型", 0, 0, 0, L"Microsoft JhengHei UI" },

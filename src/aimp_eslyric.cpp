@@ -280,6 +280,7 @@ struct Worker {
 
 // ---------- drawing, shared by the desktop window and the preview on the settings page ----------
 struct Painter {
+	struct Turn { wstring row1, row2; float sung = -1; ULONGLONG from = 0; float done = 1; }; // the lines being replaced, since when, and how far (0 to 1); from 0 = none
 	Settings cfg;
 	com_ptr<ID2D1Factory> d2d;
 	com_ptr<IDWriteFactory> dwrite;
@@ -355,7 +356,7 @@ struct Painter {
 		rt->PopAxisAlignedClip();
 	}
 	// width: room for the text before `m` is applied. backdrop: half dark, half light instead of transparent.
-	bool Draw(HDC dc, SIZE sz, float width, const wstring& row1, const wstring& row2, float sung, D2D1_COLOR_F back, const D2D1::Matrix3x2F& m, bool backdrop = false)
+	bool Draw(HDC dc, SIZE sz, float width, const wstring& row1, const wstring& row2, float sung, D2D1_COLOR_F back, const D2D1::Matrix3x2F& m, bool backdrop = false, const Turn* turn = nullptr)
 	{
 		auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
 		RECT all{ 0, 0, sz.cx, sz.cy };
@@ -371,9 +372,20 @@ struct Painter {
 			brush->SetColor(back);
 			rt->FillRectangle({ 0, 0, (float)sz.cx, (float)sz.cy }, brush.get());
 		}
-		rt->SetTransform(m);
-		DrawRow(row1, size, size * .1f, width, cfg.n[oAlign1], cfg.n[oColHi], sung);
-		DrawRow(row2, size * .7f, size * 1.6f + cfg.n[oLineGap], width, cfg.n[oAlign2], cfg.n[oColRow2]);
+		auto rows = [&](const wstring& r1, const wstring& r2, float played, float dx, float dy, float alpha) {
+			com_ptr<ID2D1Layer> layer; // fades text and outline as one
+			if (alpha <= 0) return;
+			rt->SetTransform(D2D1::Matrix3x2F::Translation(dx, dy) * m);
+			bool fade = alpha < 1 && SUCCEEDED(rt->CreateLayer(nullptr, layer.put()));
+			if (fade) rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), alpha), layer.get());
+			DrawRow(r1, size, size * .1f, width, cfg.n[oAlign1], cfg.n[oColHi], played);
+			DrawRow(r2, size * .7f, size * 1.6f + cfg.n[oLineGap], width, cfg.n[oAlign2], cfg.n[oColRow2]);
+			if (fade) rt->PopLayer();
+		};
+		float e = turn && turn->from ? turn->done * turn->done * (3 - 2 * turn->done) : 1, dx = 0, dy = 0;
+		if (cfg.n[oLineAnim] == 1) dx = width * ((cfg.n[oLineDir] == 3) - (cfg.n[oLineDir] == 2)), dy = (float)sz.cy * ((cfg.n[oLineDir] == 1) - (cfg.n[oLineDir] == 0));
+		if (e < 1) rows(turn->row1, turn->row2, turn->sung, dx * e, dy * e, 1 - 1.5f * e); // mostly gone before the new lines show, so they stay readable
+		rows(row1, row2, sung, dx * (e - 1), dy * (e - 1), 1.5f * e - .5f);
 		if (SUCCEEDED(rt->EndDraw())) return true;
 		rt = nullptr; // device lost: a new one on the next draw
 		return false;
@@ -395,6 +407,8 @@ struct Desktop : Painter {
 	float sung = -1; // karaoke progress in characters, -1 = off
 	bool searching = false, unsaved = false, hover = false, interactive = true, dirty = true, visible = false, moving = false, picked = false;
 	wstring row1, row2;
+	int line = 0; // number of the line in row1
+	Turn turn;
 	SearchForm search;
 	Batch batch;
 
@@ -586,7 +600,7 @@ struct Desktop : Painter {
 	{
 		if (GetTickCount64() - checked >= 500) checked = GetTickCount64(), CheckTrack();
 		double sec = 0;
-		int state = player->GetState(), now = 0; // 0 stopped, 1 paused, 2 playing
+		int state = player->GetState(), now = 0, at = 0; // 0 stopped, 1 paused, 2 playing
 		bool playing = state && SUCCEEDED(player->GetPosition(&sec)), want = playing && cfg.n[oShow] && (state == 2 || !cfg.n[oHidePaused]);
 		wstring a, b;
 		float done = -1;
@@ -597,6 +611,7 @@ struct Desktop : Painter {
 			a = song.artist.empty() ? song.title : song.artist + L" - " + song.title;
 		} else if (want) {
 			auto next = lines.upper_bound(now);
+			at = (int)std::distance(lines.begin(), next);
 			if (next != lines.begin()) {
 				auto& [start, cur] = *std::prev(next);
 				if (cur.size() > 0) a = cur[0].text, done = Sung(cur[0], start, next == lines.end() ? song.ms : next->first, now);
@@ -614,7 +629,11 @@ struct Desktop : Painter {
 		if (!cfg.n[oTwoLines]) b.clear();
 		if (want && cfg.n[oHideFull] && FullscreenApp()) want = false;
 		// While it is being hidden the window keeps its last text.
-		if (want && (a != row1 || b != row2 || done != sung)) row1 = a, row2 = b, sung = done, dirty = true;
+		if (want && (a != row1 || b != row2 || done != sung)) {
+			if (cfg.n[oLineAnim] && shown > 0 && at != line && (a != row1 || b != row2)) turn = { row1, row2, sung, GetTickCount64() }; // not for notes like "searching"
+			row1 = a, row2 = b, sung = done, dirty = true;
+		}
+		if (want) line = at;
 
 		POINT pt;
 		RECT rc;
@@ -633,7 +652,11 @@ struct Desktop : Painter {
 			shown = std::clamp(shown + (want ? step : -step), 0.f, 1.f), dirty = true;
 		}
 		ticked = t;
-		if (bool m = shown != (float)want; m != moving) moving = m, StartTimer(); // a faster timer until it is done
+		if (turn.from) {
+			turn.done = std::min(1.f, (t - turn.from) / (float)cfg.n[oLineMs]), dirty = true;
+			if (turn.done >= 1) turn.from = 0;
+		}
+		if (bool m = shown != (float)want || turn.from; m != moving) moving = m, StartTimer(); // a faster timer until it is done
 		if (shown > 0 && dirty) Render();
 		if (shown > 0 != visible) visible = shown > 0, ShowWindow(wnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
 	}
@@ -654,7 +677,7 @@ struct Desktop : Painter {
 		auto m = D2D1::Matrix3x2F::Identity();
 		if (cfg.n[oAnim] == 2) m = D2D1::Matrix3x2F::Translation(0, (1 - e) * sz.cy * .6f);
 		if (cfg.n[oAnim] == 3) m = D2D1::Matrix3x2F::Scale(.6f + .4f * e, .6f + .4f * e, { sz.cx / 2.f, sz.cy / 2.f });
-		if (bmp && Draw(dc, sz, (float)sz.cx, row1, row2, sung, back, m)) {
+		if (bmp && Draw(dc, sz, (float)sz.cx, row1, row2, sung, back, m, false, &turn)) {
 			GdiFlush();
 			POINT zero{};
 			BLENDFUNCTION bf{ AC_SRC_OVER, 0, (BYTE)(e * 255 + .5f), AC_SRC_ALPHA };
