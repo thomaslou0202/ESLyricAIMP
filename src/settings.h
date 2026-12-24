@@ -42,16 +42,17 @@ template <class T> struct Object : T {
 
 // ---------- table ----------
 // New lyrics source: put an ESLyric script in the scripts folder (kScripts lists them). Built-in ones: a row here, a flag in Options, a call in Finder::BuiltIn.
-enum Kind { kCheck, kCombo, kSpin, kColor, kText, kFolder, kFont, kMemo, kButton, kScripts };
+enum Kind { kCheck, kCombo, kSpin, kColor, kText, kFolder, kFont, kMemo, kButton, kScripts, kGradient, kRules };
 enum Opt {
-	oShow, oTopMost, oHideNoLyrics, oHidePaused, oHideFull, oAnim, oAnimMs, oLocked, oTwoLines, oShowRef, oAlign1, oAlign2, oKaraoke, oFps, oWidth, oLineAnim, oLineDir, oLineMs, oResetPos,
-	oFontName, oFontSize, oBold, oItalic, oColHi, oColUnplayed, oColRow2, oEffect, oEffColor, oEffWidth, oLineGap, oHoverColor, oHoverAlpha,
+	oShow, oTopMost, oHideNoLyrics, oHidePaused, oHideFull, oAnim, oAnimMs, oLocked, oTwoLines, oShowRef, oAlign1, oAlign2, oWidth, oLineAnim, oLineDir, oLineMs, oLineCurve, oResetPos,
+	oFontName, oFontSize, oBold, oItalic, oColHi, oColRow2, oEffect, oEffColor, oEffWidth, oLineGap, oHoverColor, oHoverAlpha,
+	oKaraoke, oFps, oColUnplayed, oKSize1, oKRef1, oKSize2, oKRef2, oKRefGap, oKGap, // four in a row: the sizes of Painter's rows
 	oAutoSearch, oLocalFirst, oSrcFile, oSrcTag, oSrc163, oSrcLrclib, oScripts, oScriptDir, oOpenScripts, oMinScore, oFolder, oSubDirs, oSkipSongs,
-	oConvert, oConvertRef, oBlank, oLineFilter,
+	oRules, oConvertRef,
 	oSaveMode, oSavePlace, oSaveName, oSaveEnc, oCount
 };
 struct Def { const wchar_t* key; Kind kind; int page; const wchar_t* label; int def = 0, lo = 0, hi = 0; const wchar_t* text = L""; }; // text: combo items or the default string
-inline const wchar_t* const kPages[] = { L"桌面歌詞", L"字型與色彩", L"歌詞搜尋", L"歌詞來源", L"歌詞處理", L"歌詞儲存" };
+inline const wchar_t* const kPages[] = { L"桌面歌詞", L"字型與色彩", L"卡拉OK模式", L"歌詞搜尋", L"歌詞來源", L"歌詞處理", L"歌詞儲存" };
 inline const Def kDefs[oCount] = {
 	{ L"Show", kCheck, 0, L"啟用桌面歌詞", 1 },
 	{ L"TopMost", kCheck, 0, L"桌面歌詞始終置於最上層", 1 },
@@ -65,53 +66,60 @@ inline const Def kDefs[oCount] = {
 	{ L"ShowRef", kCheck, 0, L"顯示參照行歌詞（翻譯）", 1 },
 	{ L"Align1", kCombo, 0, L"首行對齊", 1, 0, 0, L"靠左對齊|置中對齊|靠右對齊" },
 	{ L"Align2", kCombo, 0, L"次行對齊", 1, 0, 0, L"靠左對齊|置中對齊|靠右對齊" },
-	{ L"Karaoke", kCombo, 0, L"卡拉OK模式", 0, 0, 0, L"關|當顯示增強型歌詞時開啟|總是開啟" },
-	{ L"Fps", kSpin, 0, L"卡拉OK渲染幀率", 30, 10, 60 },
 	{ L"Width", kSpin, 0, L"寬度（螢幕的 %）", 70, 20, 100 },
 	{ L"LineAnim", kCombo, 0, L"歌詞切換動畫", 1, 0, 0, L"無|平滑|淡入淡出" },
 	{ L"LineDir", kCombo, 0, L"平滑方向", 0, 0, 0, L"向上|向下|向左|向右" },
 	{ L"LineMs", kSpin, 0, L"歌詞切換時間（毫秒）", 300, 50, 2000 },
+	{ L"LineCurve", kText, 0, L"平滑的貝茲曲線（x1, y1, x2, y2；空白＝預設）", 0, 0, 0, L"0.4, 0, 0.2, 1" },
 	{ L"", kButton, 0, L"重設位置" },
 
 	{ L"FontName", kFont, 1, L"字型", 0, 0, 0, L"Microsoft JhengHei UI" },
 	{ L"FontSize", kSpin, 1, L"字型大小", 36, 14, 120 },
 	{ L"Bold", kCheck, 1, L"粗體", 1 },
 	{ L"Italic", kCheck, 1, L"斜體", 0 },
-	{ L"ColorPlayed", kColor, 1, L"突顯色彩（目前行、已播放）", 0xFFFFFF },
-	{ L"ColorUnplayed", kColor, 1, L"未播放色彩（卡拉OK）", 0x9AA4B2 },
-	{ L"ColorRow2", kColor, 1, L"普通色彩（第二行）", 0xB8DBFF },
+	{ L"ColorPlayed", kGradient, 1, L"突顯色彩（目前行、已播放）", 0, 0, 0, L"#FFFFFF" },
+	{ L"ColorRow2", kGradient, 1, L"普通色彩（第二行、參照行）", 0, 0, 0, L"#B8DBFF" },
 	{ L"Effect", kCombo, 1, L"樣式", 1, 0, 0, L"無|描邊|陰影|輝光" },
-	{ L"EffectColor", kColor, 1, L"描邊／陰影／輝光顏色", 0x000000 },
+	{ L"EffectColor", kGradient, 1, L"描邊／陰影／輝光顏色", 0, 0, 0, L"#000000" },
 	{ L"EffectWidth", kSpin, 1, L"描邊／陰影／輝光寬度", 2, 1, 12 },
 	{ L"LineGap", kSpin, 1, L"行間距", 4, 0, 100 },
 	{ L"HoverColor", kColor, 1, L"懸停背景顏色", 0x000000 },
 	{ L"HoverAlpha", kSpin, 1, L"懸停背景濃度（%）", 45, 0, 100 },
 
-	{ L"AutoSearch", kCheck, 2, L"曲目開始播放時自動搜尋歌詞（關閉時只用本機歌詞）", 1 },
-	{ L"LocalFirst", kCheck, 2, L"搜尋到本機歌詞則不繼續搜尋外部歌詞來源", 1 },
-	{ L"SrcFile", kCheck, 3, L"本機檔案（歌詞目錄、歌曲旁的 .lrc）", 1 },
-	{ L"SrcTag", kCheck, 3, L"音訊標籤（內嵌歌詞）", 1 },
-	{ L"SrcNetEase", kCheck, 3, L"網易雲音樂（線上）", 1 },
-	{ L"SrcLrclib", kCheck, 3, L"LRCLIB（線上）", 1 },
-	{ L"ScriptsOff", kScripts, 3, L"ESLyric 腳本", 0, 0, 0, L"netease.js\nlrclib.js\nmusixmatch.js" }, // the first two are built in; Musixmatch hands out dummy tokens
-	{ L"ScriptDir", kFolder, 3, L"腳本資料夾（空白＝AIMP 設定檔\\aimp_eslyric\\scripts）" },
-	{ L"", kButton, 3, L"開啟腳本資料夾" },
-	{ L"MinScore", kSpin, 2, L"歌詞最小匹配度（%）", 60, 0, 100 },
-	{ L"LyricsDir", kFolder, 2, L"歌詞目錄（空白＝文件\\Lyrics）" },
-	{ L"SubDirs", kCheck, 2, L"搜尋子目錄", 0 },
-	{ L"SkipSongs", kMemo, 2, L"搜尋篩選器：標題、演出者或路徑符合任一行時不搜尋（可用正則）" },
+	{ L"Karaoke", kCombo, 2, L"卡拉OK模式", 0, 0, 0, L"關|當顯示增強型歌詞時開啟|總是開啟" },
+	{ L"Fps", kSpin, 2, L"渲染幀率", 30, 10, 60 },
+	{ L"ColorUnplayed", kGradient, 2, L"未播放色彩（含下一句）", 0, 0, 0, L"#9AA4B2" },
+	{ L"KaraokeSize1", kSpin, 2, L"第一句大小（字型大小的 %）", 100, 20, 200 },
+	{ L"KaraokeRef1", kSpin, 2, L"第一句參照行大小（%）", 70, 20, 200 },
+	{ L"KaraokeSize2", kSpin, 2, L"第二句大小（%）", 80, 20, 200 },
+	{ L"KaraokeRef2", kSpin, 2, L"第二句參照行大小（%）", 56, 20, 200 },
+	{ L"KaraokeRefGap", kSpin, 2, L"原文與參照行的間距", 0, 0, 100 },
+	{ L"KaraokeGap", kSpin, 2, L"兩句之間的間距", 10, 0, 100 },
 
-	{ L"Convert", kCombo, 4, L"簡繁轉換", 0, 0, 0, L"不轉換|轉換為簡體|轉換為繁體" },
-	{ L"ConvertRef", kCheck, 4, L"存在參照歌詞時僅轉換參照歌詞（日文原文一律不轉換）", 1 },
-	{ L"BlankLines", kCombo, 4, L"空白行", 0, 0, 0, L"保持不變|連續空白行顯示為一行|始終不顯示" },
-	{ L"LineFilter", kMemo, 4, L"顯示篩選器：隱藏符合任一行的歌詞（正則，如 作[词詞]|作曲）" },
+	{ L"AutoSearch", kCheck, 3, L"曲目開始播放時自動搜尋歌詞（關閉時只用本機歌詞）", 1 },
+	{ L"LocalFirst", kCheck, 3, L"搜尋到本機歌詞則不繼續搜尋外部歌詞來源", 1 },
+	{ L"SrcFile", kCheck, 4, L"本機檔案（歌詞目錄、歌曲旁的 .lrc）", 1 },
+	{ L"SrcTag", kCheck, 4, L"音訊標籤（內嵌歌詞）", 1 },
+	{ L"SrcNetEase", kCheck, 4, L"網易雲音樂（線上）", 1 },
+	{ L"SrcLrclib", kCheck, 4, L"LRCLIB（線上）", 1 },
+	{ L"ScriptsOff", kScripts, 4, L"ESLyric 腳本", 0, 0, 0, L"netease.js\nlrclib.js\nmusixmatch.js" }, // the first two are built in; Musixmatch hands out dummy tokens
+	{ L"ScriptDir", kFolder, 4, L"腳本資料夾（空白＝AIMP 設定檔\\aimp_eslyric\\scripts）" },
+	{ L"", kButton, 4, L"開啟腳本資料夾" },
+	{ L"MinScore", kSpin, 3, L"歌詞最小匹配度（%）", 60, 0, 100 },
+	{ L"LyricsDir", kFolder, 3, L"歌詞目錄（空白＝文件\\Lyrics）" },
+	{ L"SubDirs", kCheck, 3, L"搜尋子目錄", 0 },
+	{ L"SkipSongs", kMemo, 3, L"搜尋篩選器：標題、演出者或路徑符合任一行時不搜尋（可用正則）" },
 
-	{ L"SaveMode", kCombo, 5, L"儲存策略", 1, 0, 0, L"手動儲存|載入後自動儲存|播放60秒或1/3長度時自動儲存" },
-	{ L"SavePlace", kCombo, 5, L"儲存位置", 0, 0, 0, L"歌詞目錄|曲目所在目錄（與歌曲同檔名）|歌曲檔案的歌詞標籤（內嵌歌詞）" },
-	{ L"SaveName", kText, 5, L"儲存檔名（%artist% %title% %album% %filename%）", 0, 0, 0, L"%artist% - %title%" },
-	{ L"SaveEncoding", kCombo, 5, L"儲存編碼", 0, 0, 0, L"UTF-8|UTF-16 LE" },
+	{ L"Rules", kRules, 5, L"處理歌詞內容，打勾的動作由上到下依序執行：" },
+	{ L"ConvertRef", kCheck, 5, L"繁簡轉換時存在參照歌詞則僅轉換參照歌詞（日文原文一律不轉換）", 1 },
+
+	{ L"SaveMode", kCombo, 6, L"儲存策略", 1, 0, 0, L"手動儲存|載入後自動儲存|播放60秒或1/3長度時自動儲存" },
+	{ L"SavePlace", kCombo, 6, L"儲存位置", 0, 0, 0, L"歌詞目錄|曲目所在目錄（與歌曲同檔名）|歌曲檔案的歌詞標籤（內嵌歌詞）" },
+	{ L"SaveName", kText, 6, L"儲存檔名（%artist% %title% %album% %filename%）", 0, 0, 0, L"%artist% - %title%" },
+	{ L"SaveEncoding", kCombo, 6, L"儲存編碼", 0, 0, 0, L"UTF-8|UTF-16 LE" },
 };
-inline bool IsString(Kind k) { return k == kText || k == kFolder || k == kFont || k == kMemo || k == kScripts; }
+inline bool IsString(Kind k) { return k == kText || k == kFolder || k == kFont || k == kMemo || k == kScripts || k == kGradient || k == kRules; }
+inline const wchar_t* const kActions[aCount] = { L"轉換為簡體", L"轉換為繁體", L"移除全部空白行", L"壓縮連續空白行", L"移除行首空白字元", L"移除字元", L"移除字串", L"萬用字元移除", L"正則移除", L"取代字元", L"取代字串", L"正則取代" };
 
 struct Settings {
 	int n[oCount]{};
@@ -150,6 +158,22 @@ struct Settings {
 				std::replace(s[i].begin(), s[i].end(), L'\t', L'\n'); // the ini holds one line per value
 			}
 		}
+		// Older versions had three separate settings for what are rules now.
+		com_ptr<IAIMPString> filter;
+		std::vector<Rule> old;
+		int convert = Get(L"Convert", 0), blank = Get(L"BlankLines", 0);
+		if (!c) return;
+		if (SUCCEEDED(c->GetValueAsString(Key(L"LineFilter").get(), filter.put()))) {
+			std::wistringstream in(FromStr(filter.get()));
+			for (wstring p; std::getline(in, p, L'\t');) if (!p.empty()) old.push_back({ true, aDelRegex, L"", L".*(?:" + p + L").*" });
+		}
+		if (blank) old.push_back({ true, blank == 1 ? aMergeBlank : aDropBlank });
+		if (convert) old.push_back({ true, convert == 1 ? aSimplified : aTraditional });
+		if (old.empty()) return;
+		s[oRules] = RulesText(old) + s[oRules];
+		Store();
+		for (auto k : { L"Convert", L"BlankLines", L"LineFilter" }) c->Delete(Key(k).get());
+		c->FlushCache();
 	}
 	void Store() const
 	{
@@ -184,11 +208,57 @@ struct Settings {
 };
 
 // ---------- preferences page ----------
+using Step = std::function<void()>;
 struct OnChange : Object<IAIMPUIChangeEvents> {
 	std::function<void()> f;
 	OnChange(std::function<void()> f) : f(std::move(f)) {}
 	GUID Iid() const override { return IID_IAIMPUIChangeEvents; }
 	void WINAPI OnChanged(IUnknown*) override { f(); }
+};
+struct ListEvents : Object<IAIMPUITreeListEvents> {
+	Step focused = [] {}, chosen = [] {}, checked = [] {};
+	GUID Iid() const override { return IID_IAIMPUITreeListEvents; }
+	void WINAPI OnColumnClick(IAIMPUITreeList*, int) override {}
+	void WINAPI OnFocusedColumnChanged(IAIMPUITreeList*) override {}
+	void WINAPI OnFocusedNodeChanged(IAIMPUITreeList*) override { focused(); }
+	void WINAPI OnNodeChecked(IAIMPUITreeList*, IAIMPUITreeListNode*) override { checked(); }
+	void WINAPI OnNodeDblClicked(IAIMPUITreeList*, IAIMPUITreeListNode*) override { chosen(); }
+	void WINAPI OnSelectionChanged(IAIMPUITreeList*) override {}
+	void WINAPI OnSorted(IAIMPUITreeList*) override {}
+	void WINAPI OnStructChanged(IAIMPUITreeList*) override {}
+};
+// A list whose rows are painted in a colour.
+struct ColorListEvents : ListEvents, IAIMPUITreeListCustomDrawEvents {
+	std::function<int(int)> color;
+	HRESULT WINAPI QueryInterface(REFIID iid, void** out) override
+	{
+		if (!out || iid != IID_IAIMPUITreeListCustomDrawEvents) return ListEvents::QueryInterface(iid, out);
+		*out = static_cast<IAIMPUITreeListCustomDrawEvents*>(this);
+		return AddRef(), S_OK;
+	}
+	ULONG WINAPI AddRef() override { return ListEvents::AddRef(); }
+	ULONG WINAPI Release() override { return ListEvents::Release(); }
+	void WINAPI OnCustomDrawNode(IAIMPUITreeList*, HDC, RECT, IAIMPUITreeListNode*, BOOL*) override {}
+	void WINAPI OnCustomDrawNodeCell(IAIMPUITreeList*, HDC dc, RECT r, IAIMPUITreeListNode* n, IAIMPUITreeListColumn* column, BOOL* handled) override
+	{
+		int i = 0, col = 0;
+		if (!column || FAILED(column->GetValueAsInt32(AIMPUI_TL_COLUMN_PROPID_INDEX, &col)) || col || FAILED(n->GetValueAsInt32(AIMPUI_TL_NODE_PROPID_INDEX, &i))) return;
+		InflateRect(&r, -4, -3);
+		int c = color(i);
+		HBRUSH b = CreateSolidBrush(RGB(c >> 16 & 255, c >> 8 & 255, c & 255));
+		FillRect(dc, &r, b);
+		DeleteObject(b);
+		*handled = TRUE;
+	}
+	void WINAPI OnGetNodeBackground(IAIMPUITreeList*, IAIMPUITreeListNode*, DWORD*) override {}
+};
+// IAIMPUIDrawEvents as AIMP really calls it: Delphi hands a const record over by address, the SDK header says by value.
+struct IDrawEvents : IUnknown { virtual void WINAPI OnDraw(IUnknown*, HDC, const RECT*) = 0; };
+struct DrawEvents : Object<IDrawEvents> {
+	std::function<void(HDC, RECT)> f;
+	DrawEvents(std::function<void(HDC, RECT)> f) : f(std::move(f)) {}
+	GUID Iid() const override { return IID_IAIMPUIDrawEvents; }
+	void WINAPI OnDraw(IUnknown*, HDC dc, const RECT* r) override { f(dc, *r); }
 };
 struct FormBuilder {
 	com_ptr<IAIMPServiceUI> ui;
@@ -207,18 +277,160 @@ struct FormBuilder {
 		return c;
 	}
 	static void Text(IAIMPPropertyList* c, int prop, const wstring& s) { c->SetValueAsObject(prop, MakeStr(s).get()); }
+	static wstring Value(IAIMPPropertyList* e)
+	{
+		com_ptr<IAIMPString> v;
+		return SUCCEEDED(e->GetValueAsObject(AIMPUI_BASEEDIT_PROPID_TEXT, IID_IAIMPString, v.put_void())) ? FromStr(v.get()) : L"";
+	}
+	com_ptr<IAIMPUIButton> Button(IAIMPUIWinControl* in, const wstring& name, const wstring& text, int x, int y, int w, int h, Step f)
+	{
+		auto b = Make<IAIMPUIButton>(in, IID_IAIMPUIButton, name, new OnChange(std::move(f)));
+		Place(b.get(), x, y, w, h);
+		Text(b.get(), AIMPUI_BUTTON_PROPID_CAPTION, text);
+		return b;
+	}
+	com_ptr<IAIMPUILabel> Label(IAIMPUIWinControl* in, const wstring& name, const wstring& text, int x, int y, int w)
+	{
+		auto l = Make<IAIMPUILabel>(in, IID_IAIMPUILabel, name);
+		Place(l.get(), x, y, w, 17);
+		Text(l.get(), AIMPUI_LABEL_PROPID_TEXT, text);
+		return l;
+	}
+	com_ptr<IAIMPUITreeList> List(IAIMPUIWinControl* in, const wstring& name, ListEvents* events, std::initializer_list<std::pair<const wchar_t*, int>> columns)
+	{
+		auto list = Make<IAIMPUITreeList>(in, IID_IAIMPUITreeList, name, events);
+		for (auto [prop, v] : { std::pair{ AIMPUI_TL_PROPID_ALLOW_DELETING, 0 }, { AIMPUI_TL_PROPID_ALLOW_EDITING, 0 }, { AIMPUI_TL_PROPID_ALLOW_MULTISELECT, 0 }, { AIMPUI_TL_PROPID_SORTING_MODE, 0 }, { AIMPUI_TL_PROPID_COLUMN_AUTOWIDTH, 1 } }) list->SetValueAsInt32(prop, v);
+		for (auto [caption, wide] : columns) {
+			com_ptr<IAIMPUITreeListColumn> c;
+			if (FAILED(list->AddColumn(IID_IAIMPUITreeListColumn, c.put_void()))) continue;
+			Text(c.get(), AIMPUI_TL_COLUMN_PROPID_CAPTION, caption);
+			c->SetValueAsInt32(AIMPUI_TL_COLUMN_PROPID_WIDTH, wide);
+		}
+		return list;
+	}
+	static com_ptr<IAIMPUITreeListNode> Node(IAIMPUITreeList* list, int i)
+	{
+		com_ptr<IAIMPUITreeListNode> root, n;
+		if (i >= 0 && SUCCEEDED(list->GetRootNode(IID_IAIMPUITreeListNode, root.put_void()))) root->Get(i, IID_IAIMPUITreeListNode, n.put_void());
+		return n;
+	}
+	static int FocusedRow(IAIMPUITreeList* list)
+	{
+		com_ptr<IAIMPUITreeListNode> n;
+		int i = -1;
+		if (SUCCEEDED(list->GetFocused(IID_IAIMPUITreeListNode, n.put_void())) && n) n->GetValueAsInt32(AIMPUI_TL_NODE_PROPID_INDEX, &i);
+		return i;
+	}
+	static void PaintGradient(HDC dc, RECT r, const Gradient& g)
+	{
+		for (int x = r.left, w = std::max(1L, r.right - r.left - 1); x < r.right; x++) {
+			RECT line{ x, r.top, x + 1, r.bottom };
+			int c = ColorAt(g, (x - r.left) / (float)w);
+			SetDCBrushColor(dc, RGB(c >> 16 & 255, c >> 8 & 255, c & 255));
+			FillRect(dc, &line, (HBRUSH)GetStockObject(DC_BRUSH));
+		}
+	}
+};
+inline bool PickColor(HWND owner, int& v)
+{
+	static COLORREF custom[16];
+	CHOOSECOLORW cc{ sizeof cc, owner };
+	cc.rgbResult = RGB(v >> 16 & 255, v >> 8 & 255, v & 255);
+	cc.lpCustColors = custom;
+	cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+	if (!ChooseColorW(&cc)) return false;
+	v = GetRValue(cc.rgbResult) << 16 | GetGValue(cc.rgbResult) << 8 | GetBValue(cc.rgbResult);
+	return true;
+}
+// ESLyric's colour dialog: a list of colours, more than one makes a gradient, and its angle.
+struct ColorDialog : FormBuilder {
+	Gradient g;
+	com_ptr<IAIMPUITreeList> list;
+	com_ptr<IAIMPUISpinEdit> angle;
+	com_ptr<IAIMPUIControl> bar;
+	std::function<void(const Gradient&)> changed;
+
+	void Rows(int focus)
+	{
+		com_ptr<IAIMPUITreeListNode> root;
+		list->Clear();
+		if (FAILED(list->GetRootNode(IID_IAIMPUITreeListNode, root.put_void()))) return;
+		for (int c : g.colors) {
+			com_ptr<IAIMPUITreeListNode> n;
+			wchar_t t[16];
+			swprintf_s(t, L"#%06X", c);
+			if (SUCCEEDED(root->Add(n.put()))) n->SetValue(1, MakeStr(t).get());
+		}
+		if (auto n = Node(list.get(), std::min(focus, (int)g.colors.size() - 1))) list->SetFocused(n.get());
+		Show();
+	}
+	void Show() { changed(g), bar->SetValueAsInt32(AIMPUI_CONTROL_PROPID_VISIBLE, 0), bar->SetValueAsInt32(AIMPUI_CONTROL_PROPID_VISIBLE, 1); } // there is no repaint call
+	void Add()
+	{
+		int c = g.colors.back();
+		if (g.colors.size() < 16 && PickColor(form->GetHandle(), c)) g.colors.push_back(c), Rows((int)g.colors.size() - 1);
+	}
+	void Change()
+	{
+		int i = FocusedRow(list.get());
+		if (i >= 0 && i < (int)g.colors.size() && PickColor(form->GetHandle(), g.colors[i])) Rows(i);
+	}
+	void Remove()
+	{
+		int i = FocusedRow(list.get());
+		if (g.colors.size() > 1 && i >= 0 && i < (int)g.colors.size()) g.colors.erase(g.colors.begin() + i), Rows(i);
+	}
+	bool Run(HWND owner, const wstring& title, Gradient& value)
+	{
+		if (FAILED(core->QueryInterface(IID_IAIMPServiceUI, ui.put_void())) || FAILED(ui->CreateForm(owner, 0, MakeStr(L"aimp_eslyric_color").get(), nullptr, &form))) return false;
+		const int w = 300, h = 300;
+		RECT o;
+		g = value;
+		GetWindowRect(GetAncestor(owner, GA_ROOT), &o);
+		form->SetValueAsInt32(AIMPUI_FORM_PROPID_BORDERSTYLE, AIMPUI_FLAGS_BORDERSTYLE_DIALOG);
+		form->SetValueAsInt32(AIMPUI_FORM_PROPID_CLOSEBYESCAPE, 1);
+		Place(form, (o.left + o.right - w) / 2, (o.top + o.bottom - h) / 2, w, h);
+		Text(form, AIMPUI_FORM_PROPID_CAPTION, title);
+		auto events = new ColorListEvents;
+		events->color = [this](int i) { return i >= 0 && i < (int)g.colors.size() ? g.colors[i] : 0; };
+		events->chosen = [this] { Change(); };
+		list = List(form, L"colors", events, { { L"色彩清單", 100 }, { L"", 70 } });
+		Place(list.get(), 10, 10, 180, 150);
+		Button(form, L"add", L"新增…", 198, 10, 84, 25, [this] { Add(); });
+		Button(form, L"change", L"變更…", 198, 41, 84, 25, [this] { Change(); });
+		Button(form, L"remove", L"移除", 198, 72, 84, 25, [this] { Remove(); });
+		bar = Make<IAIMPUIPaintBox>(form, IID_IAIMPUIPaintBox, L"bar", new DrawEvents([this](HDC dc, RECT r) { PaintGradient(dc, r, g); }));
+		Place(bar.get(), 10, 170, 272, 16);
+		Label(form, L"angleLabel", L"漸層角度（0 左到右、90 上到下）", 10, 199, 206);
+		angle = Make<IAIMPUISpinEdit>(form, IID_IAIMPUISpinEdit, L"angle", new OnChange([this] { angle->GetValueAsInt32(AIMPUI_SPINEDIT_PROPID_VALUE, &g.angle), changed(g); }));
+		angle->SetValueAsInt32(AIMPUI_SPINEDIT_PROPID_MAXVALUE, 359);
+		Place(angle.get(), 220, 196, 62, 22);
+		angle->SetValueAsInt32(AIMPUI_SPINEDIT_PROPID_VALUE, g.angle);
+		Button(form, L"ok", L"確定", 106, 230, 84, 25, [] {})->SetValueAsInt32(AIMPUI_BUTTON_PROPID_MODALRESULT, AIMPUI_FLAGS_MODALRESULT_OK);
+		Button(form, L"cancel", L"取消", 198, 230, 84, 25, [] {})->SetValueAsInt32(AIMPUI_BUTTON_PROPID_MODALRESULT, AIMPUI_FLAGS_MODALRESULT_CANCEL);
+		Rows(0);
+		bool ok = form->ShowModal() == AIMPUI_FLAGS_MODALRESULT_OK;
+		if (ok) value = g;
+		list = nullptr, angle = nullptr, bar = nullptr;
+		form->Release(FALSE);
+		return ok;
+	}
 };
 struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 	Settings draft;
 	bool loading = false;
 	com_ptr<IAIMPUIWinControl> ctl[oCount];
-	com_ptr<IAIMPUILabel> swatch[oCount];
+	com_ptr<IAIMPUIControl> swatch[oCount];
 	std::vector<std::pair<wstring, com_ptr<IAIMPUICheckBox>>> scripts; // file name, box
 	std::function<Settings()> current;
 	std::function<void(const Settings&)> apply;
 	std::function<void()> resetPosition;
-	std::function<void(HDC, SIZE, const Settings&, bool hover)> paint;
-	HWND preview = nullptr; // our own window: raw, DestroyFrame closes it
+	std::function<void(HDC, SIZE, const Settings&, bool hover, bool karaoke)> paint;
+	HWND preview[2]{}; // fonts and karaoke; our own windows: raw, DestroyFrame closes them
+	std::vector<Rule> rules;
+	com_ptr<IAIMPUITreeList> ruleList;
+	com_ptr<IAIMPUIEdit> ruleText[3]; // name, parameters
+	com_ptr<IAIMPUIComboBox> ruleAction;
 	bool over = false;
 
 	GUID Iid() const override { return IID_IAIMPOptionsDialogFrame; }
@@ -228,10 +440,11 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 	{
 		com_ptr<IAIMPServiceOptionsDialog> d;
 		if (loading) return;
-		for (int i = oFontName; i <= oHoverAlpha; i++) ReadValue(i);
-		if (preview) InvalidateRect(preview, nullptr, FALSE); // null would repaint every window
+		for (int i = oFontName; i <= oKGap; i++) ReadValue(i);
+		Repaint();
 		if (SUCCEEDED(core->QueryInterface(IID_IAIMPServiceOptionsDialog, d.put_void()))) d->FrameModified(this);
 	}
+	void Repaint() { for (HWND p : preview) if (p) InvalidateRect(p, nullptr, FALSE); } // null would repaint every window
 	static LRESULT CALLBACK PreviewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 	{
 		if (msg == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW*)lp)->lpCreateParams);
@@ -248,20 +461,18 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 		RECT r;
 		HDC dc = BeginPaint(h, &ps);
 		GetClientRect(h, &r);
-		self->paint(dc, { r.right, r.bottom }, self->draft, self->over);
+		self->paint(dc, { r.right, r.bottom }, self->draft, self->over, h == self->preview[1]);
 		EndPaint(h, &ps);
 		return 0;
 	}
 	// Sits below the scrolling options, so it stays in view while they are changed.
-	void AddPreview(IAIMPUIWinControl* tab, int left, int wide)
+	void AddPreview(HWND& preview, IAIMPUIWinControl* tab, int left, int wide)
 	{
 		auto box = Make<IAIMPUIPanel>(tab, IID_IAIMPUIPanel, L"preview");
 		if (!box) return;
 		box->SetValueAsInt32(AIMPUI_PANEL_PROPID_BORDERS, 0);
 		Place(box.get(), 0, 0, wide, 148, ualBottom);
-		auto l = Make<IAIMPUILabel>(box.get(), IID_IAIMPUILabel, L"previewLabel");
-		Place(l.get(), left, 6, wide, 17);
-		Text(l.get(), AIMPUI_LABEL_PROPID_TEXT, L"預設字型樣式（左右為深、淺色背景；滑鼠移入可看懸停背景）");
+		Label(box.get(), L"previewLabel", L"預設字型樣式（左右為深、淺色背景；滑鼠移入可看懸停背景）", left, 6, wide);
 		WNDCLASSW wc{ 0, PreviewProc, 0, 0, hInst, nullptr, LoadCursor(nullptr, IDC_ARROW), nullptr, nullptr, L"AimpESLyricPreview" };
 		RegisterClassW(&wc);
 		preview = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, left, 28, wide, 112, box->GetHandle(), nullptr, hInst, this);
@@ -280,14 +491,15 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 			return;
 		}
 		if (kDefs[i].kind == kColor) {
-			static COLORREF custom[16];
-			int v = draft.n[i];
-			CHOOSECOLORW cc{ sizeof cc, owner };
-			cc.rgbResult = RGB(v >> 16 & 255, v >> 8 & 255, v & 255);
-			cc.lpCustColors = custom;
-			cc.Flags = CC_FULLOPEN | CC_RGBINIT;
-			if (!ChooseColorW(&cc)) return;
-			draft.n[i] = GetRValue(cc.rgbResult) << 16 | GetGValue(cc.rgbResult) << 8 | GetBValue(cc.rgbResult);
+			if (!PickColor(owner, draft.n[i])) return;
+		} else if (kDefs[i].kind == kGradient) {
+			ColorDialog d;
+			const wstring old = draft.s[i];
+			Gradient g = ParseGradient(old);
+			d.changed = [&](const Gradient& now) { draft.s[i] = GradientText(now), Repaint(); };
+			bool ok = d.Run(owner, kDefs[i].label, g);
+			draft.s[i] = ok ? GradientText(g) : old, Repaint();
+			if (!ok) return;
 		} else if (kDefs[i].kind == kFont) {
 			LOGFONTW lf{ -16 };
 			lf.lfCharSet = DEFAULT_CHARSET;
@@ -315,11 +527,110 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 		CoTaskMemFree(p);
 		Changed();
 	}
+	void ShowRules(int focus) // the list from `rules`, then the fields
+	{
+		com_ptr<IAIMPUITreeListNode> root;
+		const bool was = std::exchange(loading, true);
+		ruleList->Clear();
+		if (SUCCEEDED(ruleList->GetRootNode(IID_IAIMPUITreeListNode, root.put_void())))
+			for (size_t i = 0; i < rules.size(); i++) {
+				com_ptr<IAIMPUITreeListNode> n;
+				if (SUCCEEDED(root->Add(n.put()))) n->SetValueAsInt32(AIMPUI_TL_NODE_PROPID_CHECKED, rules[i].on), ShowRule((int)i);
+			}
+		if (auto n = Node(ruleList.get(), std::min(focus, (int)rules.size() - 1))) ruleList->SetFocused(n.get());
+		loading = was;
+		ShowFields();
+	}
+	void ShowRule(int i)
+	{
+		auto& r = rules[i];
+		int col = 0;
+		if (auto n = Node(ruleList.get(), i)) for (auto& v : { r.name, wstring(kActions[r.action]), r.TakesA() ? r.a : L"", r.TakesB() ? r.b : L"" }) n->SetValue(col++, MakeStr(v).get());
+	}
+	Rule* Current()
+	{
+		int i = ruleList ? FocusedRow(ruleList.get()) : -1;
+		return i >= 0 && i < (int)rules.size() ? &rules[i] : nullptr;
+	}
+	void ShowFields()
+	{
+		const bool was = std::exchange(loading, true);
+		Rule none, *r = Current();
+		const bool on[] = { !!r, r && r->TakesA(), r && r->TakesB() };
+		if (!r) r = &none;
+		const wstring* v[] = { &r->name, &r->a, &r->b };
+		for (int i = 0; i < 3; i++) {
+			if (Value(ruleText[i].get()) != *v[i]) Text(ruleText[i].get(), AIMPUI_BASEEDIT_PROPID_TEXT, *v[i]); // not while typing: it would move the caret
+			ruleText[i]->SetValueAsInt32(AIMPUI_CONTROL_PROPID_ENABLED, on[i]);
+		}
+		ruleAction->SetValueAsInt32(AIMPUI_COMBOBOX_PROPID_ITEMINDEX, r->action);
+		ruleAction->SetValueAsInt32(AIMPUI_CONTROL_PROPID_ENABLED, on[0]);
+		loading = was;
+	}
+	void EditRule()
+	{
+		Rule* r = Current();
+		if (loading || !r) return;
+		r->name = Value(ruleText[0].get()), r->a = Value(ruleText[1].get()), r->b = Value(ruleText[2].get());
+		ruleAction->GetValueAsInt32(AIMPUI_COMBOBOX_PROPID_ITEMINDEX, &r->action);
+		r->action = std::clamp(r->action, 0, aCount - 1);
+		ShowRule(int(r - rules.data())), ShowFields(), Changed();
+	}
+	void CheckRules()
+	{
+		if (loading) return;
+		for (size_t i = 0; i < rules.size(); i++) {
+			int on = rules[i].on;
+			if (auto n = Node(ruleList.get(), (int)i)) n->GetValueAsInt32(AIMPUI_TL_NODE_PROPID_CHECKED, &on);
+			rules[i].on = on;
+		}
+		Changed();
+	}
+	void MoveRule(int by) // 0 = remove
+	{
+		Rule* r = Current();
+		if (!r) return;
+		int i = int(r - rules.data()), to = i + by;
+		if (by && (to < 0 || to >= (int)rules.size())) return;
+		if (by) std::swap(rules[i], rules[to]);
+		else rules.erase(rules.begin() + i);
+		ShowRules(to), Changed();
+	}
+	// ESLyric edits inside the list; AIMP's list has no drop-down cells, so the fields of the selected row are below it.
+	int AddRules(IAIMPUIWinControl* host, int left, int top, int wide)
+	{
+		auto events = new ListEvents;
+		events->focused = [this] { if (!loading) ShowFields(); };
+		events->checked = [this] { CheckRules(); };
+		ruleList = List(host, L"rules", events, { { L"名稱", 100 }, { L"動作", 120 }, { L"參數1", 100 }, { L"參數2", 100 } });
+		ruleList->SetValueAsInt32(AIMPUI_TL_PROPID_CHECKBOXES, 1);
+		Place(ruleList.get(), left, top, wide, 170);
+		top += 178;
+		Button(host, L"ruleAdd", L"新增", left, top, 80, 25, [this] { rules.push_back({}), ShowRules((int)rules.size() - 1), Changed(); });
+		Button(host, L"ruleDel", L"移除", left + 88, top, 80, 25, [this] { MoveRule(0); });
+		Button(host, L"ruleUp", L"上移", left + 176, top, 80, 25, [this] { MoveRule(-1); });
+		Button(host, L"ruleDown", L"下移", left + 264, top, 80, 25, [this] { MoveRule(1); });
+		top += 35;
+		const wchar_t* names[] = { L"名稱", L"參數1（要找的內容）", L"參數2（取代為）" };
+		for (int i = 0; i < 4; i++, top += 28) {
+			Label(host, L"ruleLabel" + std::to_wstring(i), i == 1 ? L"動作" : names[i ? i - 1 : 0], left, top + 3, 130);
+			com_ptr<IAIMPUIControl> c;
+			if (i == 1) {
+				ruleAction = Make<IAIMPUIComboBox>(host, IID_IAIMPUIComboBox, L"ruleAction", new OnChange([this] { EditRule(); }));
+				ruleAction->SetValueAsInt32(AIMPUI_COMBOBOX_PROPID_STYLE, 1);
+				for (auto a : kActions) ruleAction->Add(MakeStr(a).get(), 0);
+				c = ruleAction;
+			} else c = ruleText[i ? i - 1 : 0] = Make<IAIMPUIEdit>(host, IID_IAIMPUIEdit, L"ruleText" + std::to_wstring(i), new OnChange([this] { EditRule(); }));
+			Place(c.get(), left + 138, top, wide - 138, 22);
+		}
+		return top;
+	}
 	static wstring ListKey(const wstring& s) { return L"\n" + s + L"\n"; }
 	void ShowValue(int i)
 	{
 		if (i == oScripts)
 			for (auto& [file, box] : scripts) box->SetValueAsInt32(AIMPUI_CHECKBOX_PROPID_STATE, ListKey(draft.s[i]).find(ListKey(file)) == wstring::npos);
+		if (i == oRules && ruleList) rules = ParseRules(draft.s[i]), ShowRules(std::max(0, FocusedRow(ruleList.get())));
 		auto c = ctl[i].get();
 		if (!c) return;
 		switch (kDefs[i].kind) {
@@ -327,11 +638,12 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 		case kCombo: c->SetValueAsInt32(AIMPUI_COMBOBOX_PROPID_ITEMINDEX, draft.n[i]); break;
 		case kSpin: c->SetValueAsInt32(AIMPUI_SPINEDIT_PROPID_VALUE, draft.n[i]); break;
 		case kFont: Text(c, AIMPUI_BUTTON_PROPID_CAPTION, draft.s[i]); break;
-		case kColor: {
+		case kColor: case kGradient: {
+			Gradient g = kDefs[i].kind == kColor ? Gradient{ { draft.n[i] } } : ParseGradient(draft.s[i]);
 			wchar_t t[16];
-			swprintf_s(t, L"#%06X", draft.n[i]);
-			Text(c, AIMPUI_BUTTON_PROPID_CAPTION, t);
-			if (swatch[i]) swatch[i]->SetValueAsInt32(AIMPUI_LABEL_PROPID_TEXTCOLOR, draft.n[i]);
+			swprintf_s(t, L"#%06X", g.colors[0]);
+			Text(c, AIMPUI_BUTTON_PROPID_CAPTION, g.colors.size() > 1 ? L"漸層（" + std::to_wstring(g.colors.size()) + L" 色）" : t);
+			if (swatch[i]) swatch[i]->SetValueAsInt32(AIMPUI_CONTROL_PROPID_VISIBLE, 0), swatch[i]->SetValueAsInt32(AIMPUI_CONTROL_PROPID_VISIBLE, 1); // repaints it
 			break;
 		}
 		case kText: case kFolder: case kMemo: Text(c, AIMPUI_BASEEDIT_PROPID_TEXT, std::regex_replace(draft.s[i], std::wregex(L"\r?\n"), L"\r\n")); break;
@@ -351,6 +663,7 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 			}
 			draft.s[i] = off;
 		}
+		if (i == oRules && ruleList) draft.s[i] = RulesText(rules);
 		auto c = ctl[i].get();
 		if (!c) return;
 		com_ptr<IAIMPString> v;
@@ -380,7 +693,7 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 			com_ptr<IAIMPUITabSheet> tab;
 			pages->Add(MakeStr(L"page" + std::to_wstring(p)).get(), tab.put());
 			Text(tab.get(), AIMPUI_TABSHEET_PROPID_CAPTION, kPages[p]);
-			if (p == 1) AddPreview(tab.get(), 12, 420);
+			if (p == 1 || p == 2) AddPreview(preview[p - 1], tab.get(), 12, 420);
 			sheet[p] = Make<IAIMPUIScrollBox>(tab.get(), IID_IAIMPUIScrollBox, L"scroll" + std::to_wstring(p));
 			sheet[p]->SetValueAsInt32(AIMPUI_SCROLLBOX_PROPID_BORDERS, 0);
 			Place(sheet[p].get(), 0, 0, r.right, r.bottom, ualClient);
@@ -394,7 +707,7 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 			wstring name = L"opt" + std::to_wstring(i);
 			auto changed = [this] { return new OnChange([this] { Changed(); }); };
 			auto clicked = [this, i] { return new OnChange([this, i] { Click(i); }); };
-			bool labelAbove = d.kind == kMemo || d.kind == kText || d.kind == kFolder;
+			bool labelAbove = d.kind == kMemo || d.kind == kText || d.kind == kFolder || d.kind == kRules;
 			if (d.kind == kScripts) {
 				Options o;
 				o.scripts = current().ScriptRoot();
@@ -420,6 +733,10 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 				Place(l.get(), left, top + (labelAbove ? 4 : 3), labelAbove ? wide : field - left - 8, 17);
 				Text(l.get(), AIMPUI_LABEL_PROPID_TEXT, d.label);
 				if (labelAbove) top += 24;
+			}
+			if (d.kind == kRules) {
+				top = AddRules(host, left, top, wide) + 10;
+				continue;
 			}
 			int h = 22;
 			switch (d.kind) {
@@ -447,15 +764,14 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 				ctl[i] = c;
 				break;
 			}
-			case kColor: case kFont: case kButton: {
+			case kColor: case kGradient: case kFont: case kButton: {
 				auto c = Make<IAIMPUIButton>(host, IID_IAIMPUIButton, name, clicked());
 				if (d.kind == kButton) Text(c.get(), AIMPUI_BUTTON_PROPID_CAPTION, d.label);
-				Place(c.get(), d.kind == kButton ? left : field, top, d.kind == kFont ? wide + left - field : i == oOpenScripts ? 130 : 90, h);
+				Place(c.get(), d.kind == kButton ? left : field, top, d.kind == kFont ? wide + left - field : i == oOpenScripts ? 130 : d.kind == kGradient || d.kind == kColor ? 110 : 90, h);
 				ctl[i] = c;
-				if (d.kind != kColor) break;
-				swatch[i] = Make<IAIMPUILabel>(host, IID_IAIMPUILabel, L"clr" + std::to_wstring(i));
-				Place(swatch[i].get(), field + 98, top + 3, 60, 17);
-				Text(swatch[i].get(), AIMPUI_LABEL_PROPID_TEXT, L"████");
+				if (d.kind != kColor && d.kind != kGradient) break;
+				swatch[i] = Make<IAIMPUIPaintBox>(host, IID_IAIMPUIPaintBox, L"clr" + std::to_wstring(i), new DrawEvents([this, i](HDC dc, RECT r) { PaintGradient(dc, r, kDefs[i].kind == kColor ? Gradient{ { draft.n[i] } } : ParseGradient(draft.s[i])); }));
+				Place(swatch[i].get(), field + 118, top + 3, 80, 16);
 				break;
 			}
 			case kText: case kFolder: {
@@ -488,14 +804,17 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 		loading = true; // setting a control raises its change event
 		for (int i = 0; i < oCount; i++) ShowValue(i);
 		loading = false;
-		if (preview) InvalidateRect(preview, nullptr, FALSE); // null would repaint every window
+		Repaint();
 	}
 	void WINAPI DestroyFrame() override
 	{
 		for (int i = 0; i < oCount; i++) ctl[i] = nullptr, swatch[i] = nullptr;
 		scripts.clear();
-		if (preview) DestroyWindow(preview), UnregisterClassW(L"AimpESLyricPreview", hInst);
-		preview = nullptr, over = false;
+		ruleList = nullptr, ruleAction = nullptr;
+		for (auto& t : ruleText) t = nullptr;
+		for (HWND& p : preview) if (p) DestroyWindow(std::exchange(p, nullptr));
+		UnregisterClassW(L"AimpESLyricPreview", hInst);
+		over = false;
 		if (form) form->Release(FALSE);
 		form = nullptr;
 		ui = nullptr;

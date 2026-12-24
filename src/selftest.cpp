@@ -38,6 +38,9 @@ int wmain(int argc, wchar_t** argv)
 		assert(IsJapanese({ en1, ja }, false) && wstring(en1.Kind(true)) == L"羅馬字／僅翻譯" && BestHit({ en1, ja }, true) == 1);
 		assert(BestHit({ ja, other }, true) == 0 && BestHit({}, true) == -1); // a translation does not make up for being another version
 	}
+	auto near_ = [](float a, float b) { return fabsf(a - b) < .002f; };
+	assert(near_(Bezier(L"0.25, 0.1, 0.25, 1", .5f), .8024f) && near_(Bezier(L"0,0,1,1", .3f), .3f) && near_(Bezier(L"(.42，0，.58，1)", .5f), .5f)); // values of CSS ease, linear, ease-in-out
+	assert(Bezier(L".3, 1.6, .6, 1", .5f) > 1 && Bezier(L"5,0,9,1", 1) == 1 && Bezier(L"x", 0) == 0 && Bezier(L"1, 2", .4f) == Bezier(L"0.4, 0, 0.2, 1", .4f));
 	assert(!IsSynced(L"just\nplain\ntext\nno\ntimes\nhere"));
 	auto ok = [](Song s, Candidate c, int ms) { Score(s, c, ms); return c.accepted; };
 	Song s{ L"", L"愛言葉Ⅳ", L"DECO*27;初音ミク", L"", 200000 };
@@ -48,10 +51,24 @@ int wmain(int argc, wchar_t** argv)
 	assert(ok({ L"", L"カゲロウデイズ", L"じん;初音ミク", L"", 252000 }, { L"カゲロウ・デイズ", L"じん/" }, 234000)); // kana-only title, longer MV
 	assert(!ok({ L"", L"HIGHER", L"八木禎治;IA", L"", 200000 }, { L"Higher", L"斑比Bambii/" }, 200500));
 	assert(ok({ L"", L"GO! GO! MANIAC", L"放學後TEA TIME", L"", 200000 }, { L"GO! GO! MANIAC", L"放課後ティータイム/" }, 200500));
-	auto p = Process(ParseLrc(L"[00:01]作词 : x\n[00:02]会う\n[00:02]国会\n[00:03]\n[00:04]\n[00:05]国\n"), L"[broken\n作[词詞]", 1, 2, false);
-	assert(p.size() == 3 && !p.count(1000) && p[2000][0].text == L"会う" && p[2000][1].text == L"國會" && p.count(3000) && !p.count(4000) && p[5000][0].text == L"国");
+	{ // processing rules: in order, karaoke positions follow the text
+		auto run = [](const wchar_t* t, std::vector<Rule> r, bool refOnly = false) { return Process(ParseLrc(t), r, refOnly); };
+		auto p = run(L"[00:01]作词 : x\n[00:02]会う\n[00:02]国会\n[00:03]\n[00:04]\n[00:05]国\n", { { true, aDelRegex, L"", L"[broken" }, { true, aDelRegex, L"", L".*(?:作[词詞]).*" }, { true, aMergeBlank }, { true, aTraditional } });
+		assert(p.size() == 3 && !p.count(1000) && p[2000][0].text == L"会う" && p[2000][1].text == L"國會" && p.count(3000) && !p.count(4000) && p[5000][0].text == L"国");
+		assert(run(L"[00:01]国\n[00:02]", { { true, aDropBlank }, { true, aTraditional } }, true).at(1000)[0].text == L"國" && run(L"[00:01]国", { { false, aTraditional } }).at(1000)[0].text == L"国");
+		auto one = [&](const wchar_t* t, int action, const wchar_t* a = L"", const wchar_t* b = L"") { auto r = run((L"[00:01]" + wstring(t)).c_str(), { { true, action, L"", a, b } }); return r.empty() ? L"-" : r[1000][0].text; };
+		assert(one(L"a.b(c)", aDelChars, L".()") == L"abc" && one(L"a.b", aDelText, L".") == L"ab" && one(L"a (x) b (y)", aDelWild, L" (*)") == L"a b" && one(L"作词:x", aDelWild, L"作?*") == L"-" && one(L"ab", aDelText) == L"ab");
+		assert(one(L"a-b_c", aSetChars, L"-_", L"$&") == L"a$&b$&c" && one(L"x+x", aSetText, L"x+", L"y") == L"yx" && one(L"John Doe", aSetRegex, L"(\\w+) (\\w+)", L"$2 $1") == L"Doe John");
+		assert(run(L"[00:01]♪ a", { { true, aDelText, L"", L"♪" }, { true, aTrim } })[1000][0].text == L"a" && run(L"[00:01]♪ a", { { true, aTrim }, { true, aDelText, L"", L"♪" } })[1000][0].text == L" a");
+		auto k = run(L"[00:01]ab<00:02>cd<00:03>ef<00:04>", { { true, aSetText, L"", L"bc", L"XYZ" }, { true, aDelText, L"", L"a" } })[1000][0];
+		assert(k.text == L"XYZdef" && k.words == (std::vector<std::pair<int, int>>{ { 0, 2000 }, { 4, 3000 }, { 6, 4000 } }));
+		std::vector<Rule> all{ { true, aSetRegex, L"n", L"a|b ", L" " }, { false, aDropBlank } };
+		assert(ParseRules(RulesText(all)) == all && ParseRules(L"").empty() && ParseRules(L"x\n1\x1f" L"99\x1f").empty());
+	}
+	auto g = ParseGradient(L"#80FFFF #0000FF @45");
+	assert(g.colors.size() == 2 && g.colors[0] == 0x80FFFF && g.angle == 45 && ParseGradient(GradientText(g)).colors == g.colors && ColorAt(g, .5f) == 0x4080FF && ColorAt(g, 1) == 0xFF);
+	assert(ParseGradient(L"8454143").colors == std::vector<int>{ 0x80FFFF } && ParseGradient(L"").colors.size() == 1);
 	assert(Convert(L"后来头发", true) == L"後來頭髮" && Convert(L"皇后", true) == L"皇后" && Convert(L"後來", false) == L"后来");
-	assert(Process(ParseLrc(L"[00:01]国\n[00:02]"), L"", 2, 2, true) .at(1000)[0].text == L"國");
 	Options o{ L"C:\\L", L"%album%/%filename% %x%" };
 	Song f{ L"D:\\m\\a.b.mp3", L"t", L"r", L"", 0, L"%title%" };
 	assert(SavePath(f, o) == L"C:\\L\\%title%_a.b %x%.lrc");

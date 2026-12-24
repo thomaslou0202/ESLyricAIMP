@@ -137,26 +137,152 @@ inline wstring Convert(const wstring& s, bool traditional)
 	if (t) utrans_transUChars(t, (UChar*)b.data(), &len, (int32_t)b.size(), 0, &limit, &e);
 	return !t || U_FAILURE(e) ? s : b.substr(0, len);
 }
-// blank: 0 keep, 1 merge runs, 2 drop. convert: 0 none, 1 Simplified, 2 Traditional.
-inline Lines Process(Lines in, const wstring& filter, int blank, int convert, bool refOnly)
+// The rules of the 歌詞處理 page, run from top to bottom. The numbers are saved: add new actions at the end.
+enum Action { aSimplified, aTraditional, aDropBlank, aMergeBlank, aTrim, aDelChars, aDelText, aDelWild, aDelRegex, aSetChars, aSetText, aSetRegex, aCount };
+struct Rule {
+	bool on = true;
+	int action = aTraditional;
+	wstring name, a, b;
+	bool TakesA() const { return action >= aDelChars; }
+	bool TakesB() const { return action >= aSetChars; }
+	bool operator==(const Rule&) const = default;
+};
+// One rule per line, every field closed by 0x1F, so that spaces at the end of a field survive the ini file.
+inline std::vector<Rule> ParseRules(const wstring& s)
 {
-	bool hasRef = false, japanese = false, lastBlank = false;
-	Lines out;
-	for (auto& [t, rows] : in) {
-		size_t before = rows.size();
-		std::erase_if(rows, [&](Row& r) { return AnyMatch(filter, { &r.text }); });
-		if (rows.empty() && (before || blank == 2 || (blank == 1 && lastBlank))) continue;
-		lastBlank = rows.empty();
-		hasRef |= rows.size() > 1;
-		if (!rows.empty()) japanese |= std::any_of(rows[0].text.begin(), rows[0].text.end(), [](wchar_t c) { return c >= 0x3041 && c <= 0x30FA; });
-		out[t] = std::move(rows);
+	std::vector<Rule> out;
+	std::wistringstream in(s);
+	for (wstring line; std::getline(in, line);) {
+		std::wistringstream row(line);
+		wstring on, action;
+		Rule r;
+		std::getline(row, on, L'\x1f'), std::getline(row, action, L'\x1f'), std::getline(row, r.name, L'\x1f'), std::getline(row, r.a, L'\x1f'), std::getline(row, r.b, L'\x1f');
+		r.on = on == L"1", r.action = _wtoi(action.c_str());
+		if (!action.empty() && r.action >= 0 && r.action < aCount) out.push_back(r);
 	}
-	if (convert)
-		for (auto& [t, rows] : out)
-			for (size_t i = 0; i < rows.size(); i++)
-				if (i || !(japanese || (refOnly && hasRef))) // converting Japanese kanji would corrupt them
-					rows[i].text = Convert(rows[i].text, convert == 2);
 	return out;
+}
+inline wstring RulesText(const std::vector<Rule>& rules)
+{
+	wstring s;
+	for (auto& r : rules) s += (r.on ? L"1\x1f" : L"0\x1f") + std::to_wstring(r.action) + L"\x1f" + r.name + L"\x1f" + r.a + L"\x1f" + r.b + L"\x1f\n";
+	return s;
+}
+inline std::wregex Pattern(const Rule& r)
+{
+	wstring p;
+	const bool chars = r.action == aDelChars || r.action == aSetChars, wild = r.action == aDelWild;
+	if (r.action == aTrim) p = L"^\\s+";
+	else if (r.action == aDelRegex || r.action == aSetRegex) p = r.a;
+	else
+		for (size_t i = 0; i < r.a.size(); i++) {
+			wchar_t c = r.a[i];
+			if (chars && i) p += L'|';
+			if (wild && c == L'*') { p += i + 1 < r.a.size() ? L".*?" : L".*"; continue; } // shortest match, so "(*)" takes one pair of brackets
+			if (wild && c == L'?') { p += L'.'; continue; }
+			if (wcschr(L"\\^$.|?*+()[]{}", c)) p += L'\\';
+			p += c;
+		}
+	return std::wregex(p, r.action == aDelWild || r.action == aDelRegex || r.action == aSetRegex ? std::regex::icase | std::regex::ECMAScript : std::regex::ECMAScript);
+}
+// Replaces every match and moves the karaoke word positions along.
+inline void Edit(Row& row, const std::wregex& re, const wstring& with)
+{
+	wstring out;
+	int done = 0;
+	size_t w = 0;
+	auto words = [&](int upTo, bool kept) { for (; w < row.words.size() && row.words[w].first < upTo; w++) row.words[w].first = (int)out.size() + (kept ? row.words[w].first - done : 0); };
+	for (std::wsregex_iterator i(row.text.begin(), row.text.end(), re), end; i != end; ++i) {
+		int at = (int)i->position();
+		words(at, true);
+		out.append(row.text, done, at - done);
+		done = at;
+		words(at + (int)i->length(), false); // a word that began in the replaced part begins with the replacement
+		out += i->format(with);
+		done = at + (int)i->length();
+	}
+	words(INT_MAX, true);
+	row.text = out.append(row.text, done);
+}
+inline Lines Process(Lines in, const std::vector<Rule>& rules, bool refOnly)
+{
+	for (auto& r : rules) {
+		if (!r.on || (r.TakesA() && r.a.empty())) continue;
+		if (r.action <= aTraditional) {
+			bool hasRef = false, japanese = false;
+			for (auto& [t, rows] : in) hasRef |= rows.size() > 1, japanese |= !rows.empty() && HasKana(rows[0].text);
+			for (auto& [t, rows] : in)
+				for (size_t i = 0; i < rows.size(); i++)
+					if (i || !(japanese || (refOnly && hasRef))) // converting Japanese kanji would corrupt them
+						rows[i].text = Convert(rows[i].text, r.action == aTraditional);
+		} else if (r.action <= aMergeBlank) {
+			bool last = false;
+			std::erase_if(in, [&](auto& x) {
+				bool blank = x.second.empty(), drop = blank && (r.action == aDropBlank || last);
+				last = blank;
+				return drop;
+			});
+		} else try { // a pattern typed wrong only disables its own rule
+			const std::wregex re = Pattern(r);
+			wstring with = r.TakesB() ? r.b : L"";
+			if (r.action != aSetRegex) with = std::regex_replace(with, std::wregex(L"\\$"), L"$$$$"); // only there $1 has a meaning
+			std::erase_if(in, [&](auto& x) {
+				auto& rows = x.second;
+				if (rows.empty()) return false;
+				for (auto& row : rows) Edit(row, re, with);
+				std::erase_if(rows, [](auto& row) { return row.text.empty(); });
+				return rows.empty(); // a line that was removed is not a blank line
+			});
+		} catch (const std::regex_error&) {}
+	}
+	return in;
+}
+
+// ---------- colours ----------
+// "#RRGGBB #RRGGBB @90": evenly spaced colours and the direction in degrees, 0 = left to right, 90 = top to bottom.
+struct Gradient { std::vector<int> colors; int angle = 90; };
+inline Gradient ParseGradient(const wstring& s)
+{
+	Gradient g;
+	std::wistringstream in(s);
+	for (wstring t; in >> t;) {
+		if (t[0] == L'@') g.angle = _wtoi(t.c_str() + 1);
+		else if (g.colors.size() < 16) g.colors.push_back((t[0] == L'#' ? wcstol(t.c_str() + 1, nullptr, 16) : _wtoi(t.c_str())) & 0xFFFFFF); // without #: a single colour saved by an older version
+	}
+	if (g.colors.empty()) g.colors = { 0xFFFFFF };
+	return g;
+}
+inline wstring GradientText(const Gradient& g)
+{
+	wstring s;
+	wchar_t t[16];
+	for (int c : g.colors) swprintf_s(t, L"#%06X ", c), s += t;
+	return s + L"@" + std::to_wstring(g.angle);
+}
+inline int ColorAt(const Gradient& g, float x) // x: 0 to 1
+{
+	x = std::clamp(x, 0.f, 1.f) * (g.colors.size() - 1);
+	size_t i = std::min((size_t)x, g.colors.size() - 1), j = std::min(i + 1, g.colors.size() - 1);
+	int c = 0;
+	for (int s : { 16, 8, 0 }) c |= int((g.colors[i] >> s & 255) * (1 - (x - i)) + (g.colors[j] >> s & 255) * (x - i) + .5f) << s;
+	return c;
+}
+
+// ---------- animation ----------
+// CSS cubic-bezier: `curve` holds x1, y1, x2, y2; anything else means the default. y may leave 0..1 to overshoot.
+inline float Bezier(wstring curve, float x)
+{
+	float c[4];
+	for (auto& ch : curve) if (wcschr(L",，、;()", ch)) ch = L' ';
+	std::wistringstream in(curve);
+	if (!(in >> c[0] >> c[1] >> c[2] >> c[3])) c[0] = .4f, c[1] = 0, c[2] = .2f, c[3] = 1;
+	c[0] = std::clamp(c[0], 0.f, 1.f), c[2] = std::clamp(c[2], 0.f, 1.f); // time must not run backwards
+	c[1] = std::clamp(c[1], -2.f, 3.f), c[3] = std::clamp(c[3], -2.f, 3.f);
+	if (x <= 0 || x >= 1) return x <= 0 ? 0.f : 1.f;
+	auto at = [](float a, float b, float t) { return 3 * a * t * (1 - t) * (1 - t) + 3 * b * t * t * (1 - t) + t * t * t; };
+	float lo = 0, hi = 1;
+	for (int i = 0; i < 20; i++) (at(c[0], c[2], (lo + hi) / 2) < x ? lo : hi) = (lo + hi) / 2;
+	return at(c[1], c[3], lo);
 }
 
 // ---------- similarity ----------

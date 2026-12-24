@@ -5,7 +5,6 @@
 #include <optional>
 
 enum { WM_STEP = WM_APP + 20 }; // lParam: a Step, run and deleted by the window
-using Step = std::function<void()>;
 inline void RunStep(LPARAM lp) { std::unique_ptr<Step> s((Step*)lp); (*s)(); }
 inline void PostStep(HWND wnd, Step s)
 {
@@ -58,18 +57,6 @@ struct Runner {
 	}
 };
 
-struct ListEvents : Object<IAIMPUITreeListEvents> {
-	Step focused, chosen;
-	GUID Iid() const override { return IID_IAIMPUITreeListEvents; }
-	void WINAPI OnColumnClick(IAIMPUITreeList*, int) override {}
-	void WINAPI OnFocusedColumnChanged(IAIMPUITreeList*) override {}
-	void WINAPI OnFocusedNodeChanged(IAIMPUITreeList*) override { focused(); }
-	void WINAPI OnNodeChecked(IAIMPUITreeList*, IAIMPUITreeListNode*) override {}
-	void WINAPI OnNodeDblClicked(IAIMPUITreeList*, IAIMPUITreeListNode*) override { chosen(); }
-	void WINAPI OnSelectionChanged(IAIMPUITreeList*) override {}
-	void WINAPI OnSorted(IAIMPUITreeList*) override {}
-	void WINAPI OnStructChanged(IAIMPUITreeList*) override {}
-};
 struct FormEvents : Object<IAIMPUIFormEvents> {
 	Step closing;
 	GUID Iid() const override { return IID_IAIMPUIFormEvents; }
@@ -131,14 +118,8 @@ struct SearchForm : FormBuilder {
 		};
 		title = field(L"title", L"標題", 10, 300);
 		artist = field(L"artist", L"演出者", 370, 230);
-		auto button = [&](IAIMPUIWinControl* in, const wchar_t* name, const wchar_t* text, int x, int wide, Step f) {
-			auto b = Make<IAIMPUIButton>(in, IID_IAIMPUIButton, name, new OnChange(std::move(f)));
-			Place(b.get(), x, 9, wide, 25);
-			Text(b.get(), AIMPUI_BUTTON_PROPID_CAPTION, text);
-			return b;
-		};
-		button(top.get(), L"search", L"搜尋", 660, 80, [this] { Search(); })->SetValueAsInt32(AIMPUI_BUTTON_PROPID_DEFAULT, 1); // Enter
-		use = button(bottom.get(), L"use", L"儲存並使用", 10, 110, [this] { Use(); });
+		Button(top.get(), L"search", L"搜尋", 660, 9, 80, 25, [this] { Search(); })->SetValueAsInt32(AIMPUI_BUTTON_PROPID_DEFAULT, 1); // Enter
+		use = Button(bottom.get(), L"use", L"儲存並使用", 10, 9, 110, 25, [this] { Use(); });
 		status = Make<IAIMPUILabel>(bottom.get(), IID_IAIMPUILabel, L"status");
 		Place(status.get(), 132, 13, 740, 17);
 
@@ -148,15 +129,8 @@ struct SearchForm : FormBuilder {
 		auto events = new ListEvents;
 		events->focused = [this] { if (!choosing) touched = true; Show(); };
 		events->chosen = [this] { Use(); };
-		list = Make<IAIMPUITreeList>(form, IID_IAIMPUITreeList, L"list", events);
+		list = List(form, L"list", events, { { L"標題", 145 }, { L"演出者", 100 }, { L"專輯", 75 }, { L"來源", 65 }, { L"類型", 105 }, { L"符合度", 54 } });
 		Place(list.get(), 0, 0, 500, 100, ualClient);
-		for (auto [prop, v] : { std::pair{ AIMPUI_TL_PROPID_ALLOW_DELETING, 0 }, { AIMPUI_TL_PROPID_ALLOW_EDITING, 0 }, { AIMPUI_TL_PROPID_ALLOW_MULTISELECT, 0 }, { AIMPUI_TL_PROPID_SORTING_MODE, 0 }, { AIMPUI_TL_PROPID_COLUMN_AUTOWIDTH, 1 } }) list->SetValueAsInt32(prop, v);
-		for (auto [name, wide] : { std::pair{ L"標題", 145 }, { L"演出者", 100 }, { L"專輯", 75 }, { L"來源", 65 }, { L"類型", 105 }, { L"符合度", 54 } }) {
-			com_ptr<IAIMPUITreeListColumn> c;
-			if (FAILED(list->AddColumn(IID_IAIMPUITreeListColumn, c.put_void()))) continue;
-			Text(c.get(), AIMPUI_TL_COLUMN_PROPID_CAPTION, name);
-			c->SetValueAsInt32(AIMPUI_TL_COLUMN_PROPID_WIDTH, wide);
-		}
 		return true;
 	}
 	void Open(const Song& s, HWND owner)
@@ -169,11 +143,6 @@ struct SearchForm : FormBuilder {
 		form->SetValueAsInt32(AIMPUI_CONTROL_PROPID_VISIBLE, 1);
 		SetForegroundWindow(form->GetHandle());
 		Search();
-	}
-	static wstring Value(IAIMPUIEdit* e)
-	{
-		com_ptr<IAIMPString> v;
-		return SUCCEEDED(e->GetValueAsObject(AIMPUI_BASEEDIT_PROPID_TEXT, IID_IAIMPString, v.put_void())) ? FromStr(v.get()) : L"";
 	}
 	void Status(const wstring& s) { Text(status.get(), AIMPUI_LABEL_PROPID_TEXT, s); }
 
