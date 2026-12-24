@@ -44,10 +44,10 @@ template <class T> struct Object : T {
 // New lyrics source: put an ESLyric script in the scripts folder (kScripts lists them). Built-in ones: a row here, a flag in Options, a call in Finder::BuiltIn.
 enum Kind { kCheck, kCombo, kSpin, kColor, kText, kFolder, kFont, kMemo, kButton, kScripts, kGradient, kRules };
 enum Opt {
-	oShow, oTopMost, oHideNoLyrics, oHidePaused, oHideFull, oAnim, oAnimMs, oLocked, oTwoLines, oShowRef, oAlign1, oAlign2, oWidth, oLineAnim, oLineDir, oLineMs, oLineCurve, oResetPos,
+	oShow, oTopMost, oHideNoLyrics, oHidePaused, oHideFull, oAnim, oAnimMs, oLocked, oTwoLines, oShowRef, oWidth, oSwitch, oAlign1, oAlign2, oLineAnim, oLineDir, oLineMs, oLineCurve, oResetPos,
 	oFontName, oFontSize, oBold, oItalic, oColHi, oColRow2, oEffect, oEffColor, oEffWidth, oLineGap, oHoverColor, oHoverAlpha,
 	oKaraoke, oFps, oColUnplayed, oKSize1, oKRef1, oKSize2, oKRef2, oKRefGap, oKGap, // four in a row: the sizes of Painter's rows
-	oAutoSearch, oLocalFirst, oSrcFile, oSrcTag, oSrc163, oSrcLrclib, oScripts, oScriptDir, oOpenScripts, oMinScore, oFolder, oSubDirs, oSkipSongs,
+	oAutoSearch, oLocalFirst, oSrcFile, oSrcTag, oSrc163, oSrcLrclib, oScripts, oScriptDir, oOpenScripts, oMinScore, oOrder, oFolder, oSubDirs, oSkipSongs,
 	oRules, oConvertRef,
 	oSaveMode, oSavePlace, oSaveName, oSaveEnc, oCount
 };
@@ -64,9 +64,10 @@ inline const Def kDefs[oCount] = {
 	{ L"Locked", kCheck, 0, L"鎖定桌面歌詞位置（滑鼠穿透，按住 Ctrl 暫時解鎖）", 0 },
 	{ L"TwoLines", kCombo, 0, L"顯示行數", 1, 0, 0, L"顯示單行|顯示雙行" },
 	{ L"ShowRef", kCheck, 0, L"顯示參照行歌詞（翻譯）", 1 },
+	{ L"Width", kSpin, 0, L"寬度（螢幕的 %）", 70, 20, 100 },
+	{ L"LineSwitch", kCombo, 0, L"歌詞切換方式", 0, 0, 0, L"固定|切換" },
 	{ L"Align1", kCombo, 0, L"首行對齊", 1, 0, 0, L"靠左對齊|置中對齊|靠右對齊" },
 	{ L"Align2", kCombo, 0, L"次行對齊", 1, 0, 0, L"靠左對齊|置中對齊|靠右對齊" },
-	{ L"Width", kSpin, 0, L"寬度（螢幕的 %）", 70, 20, 100 },
 	{ L"LineAnim", kCombo, 0, L"歌詞切換動畫", 1, 0, 0, L"無|平滑|淡入淡出" },
 	{ L"LineDir", kCombo, 0, L"平滑方向", 0, 0, 0, L"向上|向下|向左|向右" },
 	{ L"LineMs", kSpin, 0, L"歌詞切換時間（毫秒）", 300, 50, 2000 },
@@ -106,6 +107,7 @@ inline const Def kDefs[oCount] = {
 	{ L"ScriptDir", kFolder, 4, L"腳本資料夾（空白＝AIMP 設定檔\\aimp_eslyric\\scripts）" },
 	{ L"", kButton, 4, L"開啟腳本資料夾" },
 	{ L"MinScore", kSpin, 3, L"歌詞最小匹配度（%）", 60, 0, 100 },
+	{ L"SearchOrder", kRules, 3, L"搜尋優先度：越上面的類型越優先（留空或都沒找到＝預設方式）" },
 	{ L"LyricsDir", kFolder, 3, L"歌詞目錄（空白＝文件\\Lyrics）" },
 	{ L"SubDirs", kCheck, 3, L"搜尋子目錄", 0 },
 	{ L"SkipSongs", kMemo, 3, L"搜尋篩選器：標題、演出者或路徑符合任一行時不搜尋（可用正則）" },
@@ -121,10 +123,19 @@ inline const Def kDefs[oCount] = {
 inline bool IsString(Kind k) { return k == kText || k == kFolder || k == kFont || k == kMemo || k == kScripts || k == kGradient || k == kRules; }
 inline const wchar_t* const kActions[aCount] = { L"轉換為簡體", L"轉換為繁體", L"移除全部空白行", L"壓縮連續空白行", L"移除行首空白字元", L"移除字元", L"移除字串", L"萬用字元移除", L"正則移除", L"取代字元", L"取代字串", L"正則取代" };
 
+// Both ways of changing lines (oSwitch) keep their own alignment, animation and karaoke page.
+inline bool PerMode(int i) { return (i >= oAlign1 && i <= oLineCurve) || (i >= oKaraoke && i <= oKGap); }
+
 struct Settings {
-	int n[oCount]{};
-	wstring s[oCount];
-	Settings() { for (int i = 0; i < oCount; i++) n[i] = kDefs[i].def, s[i] = kDefs[i].kind == kCombo ? L"" : kDefs[i].text; }
+	int n[oCount]{}, n2[oCount]{}; // n2, s2: the PerMode ones of the way that is not selected
+	wstring s[oCount], s2[oCount];
+	Settings()
+	{
+		for (int i = 0; i < oCount; i++) n[i] = n2[i] = kDefs[i].def, s[i] = s2[i] = kDefs[i].kind == kCombo ? L"" : kDefs[i].text;
+		n2[oKSize2] = n2[oKSize1], n2[oKRef2] = n2[oKRef1]; // taking turns, both lines look alike
+	}
+	void Swap() { for (int i = 0; i < oCount; i++) if (PerMode(i)) std::swap(n[i], n2[i]), std::swap(s[i], s2[i]); }
+	static wstring KeyOf(int i, bool alternate) { return (PerMode(i) && alternate ? L"Alt" : L"") + wstring(kDefs[i].key); }
 
 	static com_ptr<IAIMPServiceConfig> Config()
 	{
@@ -149,15 +160,22 @@ struct Settings {
 	void Load()
 	{
 		auto c = Config();
-		for (int i = 0; i < oCount; i++) {
+		auto read = [&](int i, bool alternate, int& number, wstring& str) { // keeps what is there if nothing is saved
 			auto& d = kDefs[i];
 			com_ptr<IAIMPString> v;
-			if (!IsString(d.kind)) n[i] = Limit(d, Get(d.key, d.def));
-			else if (c && SUCCEEDED(c->GetValueAsString(Key(d.key).get(), v.put()))) {
-				s[i] = FromStr(v.get());
-				std::replace(s[i].begin(), s[i].end(), L'\t', L'\n'); // the ini holds one line per value
+			if (!IsString(d.kind)) number = Limit(d, Get(KeyOf(i, alternate).c_str(), number));
+			else if (c && SUCCEEDED(c->GetValueAsString(Key(KeyOf(i, alternate)).get(), v.put()))) {
+				str = FromStr(v.get());
+				std::replace(str.begin(), str.end(), L'\t', L'\n'); // the ini holds one line per value
 			}
+		};
+		for (int i = 0; i < oCount; i++) {
+			read(i, false, n[i], s[i]);
+			if (!PerMode(i)) continue;
+			n2[i] = i == oKSize2 ? n2[oKSize1] : i == oKRef2 ? n2[oKRef1] : n[i], s2[i] = s[i]; // the first time, start from the other way
+			read(i, true, n2[i], s2[i]);
 		}
+		if (n[oSwitch]) Swap();
 		// Older versions had three separate settings for what are rules now.
 		com_ptr<IAIMPString> filter;
 		std::vector<Rule> old;
@@ -178,14 +196,16 @@ struct Settings {
 	void Store() const
 	{
 		auto c = Config();
-		for (int i = 0; c && i < oCount; i++) {
-			auto& d = kDefs[i];
-			if (d.kind == kButton) continue;
-			if (!IsString(d.kind)) { Put(d.key, n[i]); continue; }
-			wstring v = s[i];
+		auto write = [&](int i, bool alternate, int number, wstring v) {
+			if (!IsString(kDefs[i].kind)) return Put(KeyOf(i, alternate).c_str(), number);
 			std::erase(v, L'\r');
 			std::replace(v.begin(), v.end(), L'\n', L'\t');
-			c->SetValueAsString(Key(d.key).get(), MakeStr(v).get());
+			c->SetValueAsString(Key(KeyOf(i, alternate)).get(), MakeStr(v).get());
+		};
+		for (int i = 0; c && i < oCount; i++) {
+			if (kDefs[i].kind == kButton) continue;
+			write(i, n[oSwitch], n[i], s[i]);
+			if (PerMode(i)) write(i, !n[oSwitch], n2[i], s2[i]);
 		}
 		if (c) c->FlushCache();
 	}
@@ -201,6 +221,7 @@ struct Settings {
 		Options o;
 		o.scripts = ScriptRoot(), o.scriptsOff = s[oScripts];
 		o.dir = s[oFolder], o.name = s[oSaveName];
+		for (auto& r : ParseRules(s[oOrder], kKinds)) if (r.on) o.order.push_back(r.action);
 		o.online = n[oAutoSearch], o.localFirst = n[oLocalFirst], o.files = n[oSrcFile], o.tags = n[oSrcTag], o.netease = n[oSrc163], o.lrclib = n[oSrcLrclib];
 		o.subdirs = n[oSubDirs], o.minScore = n[oMinScore], o.autoSave = n[oSaveMode] == 1, o.besideSong = n[oSavePlace] == 1, o.toTag = n[oSavePlace] == 2, o.utf16 = n[oSaveEnc] == 1;
 		return o;
@@ -416,6 +437,134 @@ struct ColorDialog : FormBuilder {
 		return ok;
 	}
 };
+// Rules with a check box each, buttons to arrange them, and the fields of the selected one below, as AIMP's list has no drop-down cells.
+struct RuleList : FormBuilder {
+	std::vector<Rule> rules;
+	com_ptr<IAIMPUITreeList> list;
+	com_ptr<IAIMPUIEdit> text[3]; // name, parameters; not there if the action is all a rule has
+	com_ptr<IAIMPUIComboBox> action;
+	const wchar_t* const* names = nullptr; // of the actions
+	int count = 0;
+	bool loading = false;
+	Step changed;
+
+	void Show(int focus) // the list from `rules`, then the fields
+	{
+		com_ptr<IAIMPUITreeListNode> root;
+		const bool was = std::exchange(loading, true);
+		list->Clear();
+		if (SUCCEEDED(list->GetRootNode(IID_IAIMPUITreeListNode, root.put_void())))
+			for (size_t i = 0; i < rules.size(); i++) {
+				com_ptr<IAIMPUITreeListNode> n;
+				if (SUCCEEDED(root->Add(n.put()))) n->SetValueAsInt32(AIMPUI_TL_NODE_PROPID_CHECKED, rules[i].on), ShowRow((int)i);
+			}
+		if (auto n = Node(list.get(), std::min(focus, (int)rules.size() - 1))) list->SetFocused(n.get());
+		loading = was;
+		ShowFields();
+	}
+	void ShowRow(int i)
+	{
+		auto& r = rules[i];
+		auto n = Node(list.get(), i);
+		int col = 0;
+		if (!n) return;
+		if (!text[0]) return (void)n->SetValue(0, MakeStr(names[r.action]).get());
+		for (auto& v : { r.name, wstring(names[r.action]), r.TakesA() ? r.a : L"", r.TakesB() ? r.b : L"" }) n->SetValue(col++, MakeStr(v).get());
+	}
+	Rule* Current()
+	{
+		int i = list ? FocusedRow(list.get()) : -1;
+		return i >= 0 && i < (int)rules.size() ? &rules[i] : nullptr;
+	}
+	void ShowFields()
+	{
+		const bool was = std::exchange(loading, true);
+		Rule none, *r = Current();
+		const bool on[] = { !!r, r && r->TakesA(), r && r->TakesB() };
+		if (!r) r = &none;
+		const wstring* v[] = { &r->name, &r->a, &r->b };
+		for (int i = 0; i < 3 && text[i]; i++) {
+			if (Value(text[i].get()) != *v[i]) Text(text[i].get(), AIMPUI_BASEEDIT_PROPID_TEXT, *v[i]); // not while typing: it would move the caret
+			text[i]->SetValueAsInt32(AIMPUI_CONTROL_PROPID_ENABLED, on[i]);
+		}
+		action->SetValueAsInt32(AIMPUI_COMBOBOX_PROPID_ITEMINDEX, on[0] ? r->action : -1);
+		action->SetValueAsInt32(AIMPUI_CONTROL_PROPID_ENABLED, on[0]);
+		loading = was;
+	}
+	void Edit()
+	{
+		Rule* r = Current();
+		if (loading || !r) return;
+		if (text[0]) r->name = Value(text[0].get()), r->a = Value(text[1].get()), r->b = Value(text[2].get());
+		action->GetValueAsInt32(AIMPUI_COMBOBOX_PROPID_ITEMINDEX, &r->action);
+		r->action = std::clamp(r->action, 0, count - 1);
+		ShowRow(int(r - rules.data())), ShowFields(), changed();
+	}
+	void Check()
+	{
+		if (loading) return;
+		for (size_t i = 0; i < rules.size(); i++) {
+			int on = rules[i].on;
+			if (auto n = Node(list.get(), (int)i)) n->GetValueAsInt32(AIMPUI_TL_NODE_PROPID_CHECKED, &on);
+			rules[i].on = on;
+		}
+		changed();
+	}
+	void Add()
+	{
+		Rule r;
+		if (!text[0]) // twice the same would be of no use
+			for (r.action = 0; r.action < count - 1 && std::any_of(rules.begin(), rules.end(), [&](auto& x) { return x.action == r.action; });) r.action++;
+		rules.push_back(r), Show((int)rules.size() - 1), changed();
+	}
+	void Move(int by) // 0 = remove
+	{
+		Rule* r = Current();
+		if (!r) return;
+		int i = int(r - rules.data()), to = i + by;
+		if (by && (to < 0 || to >= (int)rules.size())) return;
+		if (by) std::swap(rules[i], rules[to]);
+		else rules.erase(rules.begin() + i);
+		Show(to), changed();
+	}
+	// id: start of the control names, which have to differ within a form. Returns where the next control can go.
+	int Create(const FormBuilder& page, IAIMPUIWinControl* host, const wstring& id, bool fields, int left, int top, int wide)
+	{
+		ui = page.ui, form = page.form;
+		auto events = new ListEvents;
+		events->focused = [this] { if (!loading) ShowFields(); };
+		events->checked = [this] { Check(); };
+		if (fields) list = List(host, id + L"s", events, { { L"名稱", 100 }, { L"動作", 120 }, { L"參數1", 100 }, { L"參數2", 100 } });
+		else list = List(host, id + L"s", events, { { L"類型", 420 } });
+		list->SetValueAsInt32(AIMPUI_TL_PROPID_CHECKBOXES, 1);
+		const int high = fields ? 170 : 105;
+		Place(list.get(), left, top, wide, high);
+		top += high + 8;
+		Button(host, id + L"Add", L"新增", left, top, 80, 25, [this] { Add(); });
+		Button(host, id + L"Del", L"移除", left + 88, top, 80, 25, [this] { Move(0); });
+		Button(host, id + L"Up", L"上移", left + 176, top, 80, 25, [this] { Move(-1); });
+		Button(host, id + L"Down", L"下移", left + 264, top, 80, 25, [this] { Move(1); });
+		top += 35;
+		const wchar_t* labels[] = { L"名稱", fields ? L"動作" : L"類型", L"參數1（要找的內容）", L"參數2（取代為）" };
+		for (int i = fields ? 0 : 1; i < (fields ? 4 : 2); i++, top += 28) {
+			Label(host, id + L"Label" + std::to_wstring(i), labels[i], left, top + 3, 130);
+			com_ptr<IAIMPUIControl> c;
+			if (i == 1) {
+				action = Make<IAIMPUIComboBox>(host, IID_IAIMPUIComboBox, id + L"Action", new OnChange([this] { Edit(); }));
+				action->SetValueAsInt32(AIMPUI_COMBOBOX_PROPID_STYLE, 1);
+				for (int a = 0; a < count; a++) action->Add(MakeStr(names[a]).get(), 0);
+				c = action;
+			} else c = text[i ? i - 1 : 0] = Make<IAIMPUIEdit>(host, IID_IAIMPUIEdit, id + L"Text" + std::to_wstring(i), new OnChange([this] { Edit(); }));
+			Place(c.get(), left + 138, top, wide - 138, 22);
+		}
+		return top;
+	}
+	void Close()
+	{
+		list = nullptr, action = nullptr, ui = nullptr, form = nullptr;
+		for (auto& t : text) t = nullptr;
+	}
+};
 struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 	Settings draft;
 	bool loading = false;
@@ -427,10 +576,8 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 	std::function<void()> resetPosition;
 	std::function<void(HDC, SIZE, const Settings&, bool hover, bool karaoke)> paint;
 	HWND preview[2]{}; // fonts and karaoke; our own windows: raw, DestroyFrame closes them
-	std::vector<Rule> rules;
-	com_ptr<IAIMPUITreeList> ruleList;
-	com_ptr<IAIMPUIEdit> ruleText[3]; // name, parameters
-	com_ptr<IAIMPUIComboBox> ruleAction;
+	RuleList rules, order;
+	com_ptr<IAIMPUILabel> wayLabel;
 	bool over = false;
 
 	GUID Iid() const override { return IID_IAIMPOptionsDialogFrame; }
@@ -440,6 +587,13 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 	{
 		com_ptr<IAIMPServiceOptionsDialog> d;
 		if (loading) return;
+		if (int way = draft.n[oSwitch]; ReadValue(oSwitch), way != draft.n[oSwitch]) { // the controls still show the other way's settings
+			for (int i = 0; i < oCount; i++) if (PerMode(i)) ReadValue(i);
+			draft.Swap();
+			loading = true;
+			for (int i = 0; i < oCount; i++) if (PerMode(i) || i == oSwitch) ShowValue(i);
+			loading = false;
+		}
 		for (int i = oFontName; i <= oKGap; i++) ReadValue(i);
 		Repaint();
 		if (SUCCEEDED(core->QueryInterface(IID_IAIMPServiceOptionsDialog, d.put_void()))) d->FrameModified(this);
@@ -527,110 +681,18 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 		CoTaskMemFree(p);
 		Changed();
 	}
-	void ShowRules(int focus) // the list from `rules`, then the fields
+	RuleList* Rules(int i)
 	{
-		com_ptr<IAIMPUITreeListNode> root;
-		const bool was = std::exchange(loading, true);
-		ruleList->Clear();
-		if (SUCCEEDED(ruleList->GetRootNode(IID_IAIMPUITreeListNode, root.put_void())))
-			for (size_t i = 0; i < rules.size(); i++) {
-				com_ptr<IAIMPUITreeListNode> n;
-				if (SUCCEEDED(root->Add(n.put()))) n->SetValueAsInt32(AIMPUI_TL_NODE_PROPID_CHECKED, rules[i].on), ShowRule((int)i);
-			}
-		if (auto n = Node(ruleList.get(), std::min(focus, (int)rules.size() - 1))) ruleList->SetFocused(n.get());
-		loading = was;
-		ShowFields();
-	}
-	void ShowRule(int i)
-	{
-		auto& r = rules[i];
-		int col = 0;
-		if (auto n = Node(ruleList.get(), i)) for (auto& v : { r.name, wstring(kActions[r.action]), r.TakesA() ? r.a : L"", r.TakesB() ? r.b : L"" }) n->SetValue(col++, MakeStr(v).get());
-	}
-	Rule* Current()
-	{
-		int i = ruleList ? FocusedRow(ruleList.get()) : -1;
-		return i >= 0 && i < (int)rules.size() ? &rules[i] : nullptr;
-	}
-	void ShowFields()
-	{
-		const bool was = std::exchange(loading, true);
-		Rule none, *r = Current();
-		const bool on[] = { !!r, r && r->TakesA(), r && r->TakesB() };
-		if (!r) r = &none;
-		const wstring* v[] = { &r->name, &r->a, &r->b };
-		for (int i = 0; i < 3; i++) {
-			if (Value(ruleText[i].get()) != *v[i]) Text(ruleText[i].get(), AIMPUI_BASEEDIT_PROPID_TEXT, *v[i]); // not while typing: it would move the caret
-			ruleText[i]->SetValueAsInt32(AIMPUI_CONTROL_PROPID_ENABLED, on[i]);
-		}
-		ruleAction->SetValueAsInt32(AIMPUI_COMBOBOX_PROPID_ITEMINDEX, r->action);
-		ruleAction->SetValueAsInt32(AIMPUI_CONTROL_PROPID_ENABLED, on[0]);
-		loading = was;
-	}
-	void EditRule()
-	{
-		Rule* r = Current();
-		if (loading || !r) return;
-		r->name = Value(ruleText[0].get()), r->a = Value(ruleText[1].get()), r->b = Value(ruleText[2].get());
-		ruleAction->GetValueAsInt32(AIMPUI_COMBOBOX_PROPID_ITEMINDEX, &r->action);
-		r->action = std::clamp(r->action, 0, aCount - 1);
-		ShowRule(int(r - rules.data())), ShowFields(), Changed();
-	}
-	void CheckRules()
-	{
-		if (loading) return;
-		for (size_t i = 0; i < rules.size(); i++) {
-			int on = rules[i].on;
-			if (auto n = Node(ruleList.get(), (int)i)) n->GetValueAsInt32(AIMPUI_TL_NODE_PROPID_CHECKED, &on);
-			rules[i].on = on;
-		}
-		Changed();
-	}
-	void MoveRule(int by) // 0 = remove
-	{
-		Rule* r = Current();
-		if (!r) return;
-		int i = int(r - rules.data()), to = i + by;
-		if (by && (to < 0 || to >= (int)rules.size())) return;
-		if (by) std::swap(rules[i], rules[to]);
-		else rules.erase(rules.begin() + i);
-		ShowRules(to), Changed();
-	}
-	// ESLyric edits inside the list; AIMP's list has no drop-down cells, so the fields of the selected row are below it.
-	int AddRules(IAIMPUIWinControl* host, int left, int top, int wide)
-	{
-		auto events = new ListEvents;
-		events->focused = [this] { if (!loading) ShowFields(); };
-		events->checked = [this] { CheckRules(); };
-		ruleList = List(host, L"rules", events, { { L"名稱", 100 }, { L"動作", 120 }, { L"參數1", 100 }, { L"參數2", 100 } });
-		ruleList->SetValueAsInt32(AIMPUI_TL_PROPID_CHECKBOXES, 1);
-		Place(ruleList.get(), left, top, wide, 170);
-		top += 178;
-		Button(host, L"ruleAdd", L"新增", left, top, 80, 25, [this] { rules.push_back({}), ShowRules((int)rules.size() - 1), Changed(); });
-		Button(host, L"ruleDel", L"移除", left + 88, top, 80, 25, [this] { MoveRule(0); });
-		Button(host, L"ruleUp", L"上移", left + 176, top, 80, 25, [this] { MoveRule(-1); });
-		Button(host, L"ruleDown", L"下移", left + 264, top, 80, 25, [this] { MoveRule(1); });
-		top += 35;
-		const wchar_t* names[] = { L"名稱", L"參數1（要找的內容）", L"參數2（取代為）" };
-		for (int i = 0; i < 4; i++, top += 28) {
-			Label(host, L"ruleLabel" + std::to_wstring(i), i == 1 ? L"動作" : names[i ? i - 1 : 0], left, top + 3, 130);
-			com_ptr<IAIMPUIControl> c;
-			if (i == 1) {
-				ruleAction = Make<IAIMPUIComboBox>(host, IID_IAIMPUIComboBox, L"ruleAction", new OnChange([this] { EditRule(); }));
-				ruleAction->SetValueAsInt32(AIMPUI_COMBOBOX_PROPID_STYLE, 1);
-				for (auto a : kActions) ruleAction->Add(MakeStr(a).get(), 0);
-				c = ruleAction;
-			} else c = ruleText[i ? i - 1 : 0] = Make<IAIMPUIEdit>(host, IID_IAIMPUIEdit, L"ruleText" + std::to_wstring(i), new OnChange([this] { EditRule(); }));
-			Place(c.get(), left + 138, top, wide - 138, 22);
-		}
-		return top;
+		auto l = i == oRules ? &rules : i == oOrder ? &order : nullptr;
+		return l && l->list ? l : nullptr;
 	}
 	static wstring ListKey(const wstring& s) { return L"\n" + s + L"\n"; }
 	void ShowValue(int i)
 	{
 		if (i == oScripts)
 			for (auto& [file, box] : scripts) box->SetValueAsInt32(AIMPUI_CHECKBOX_PROPID_STATE, ListKey(draft.s[i]).find(ListKey(file)) == wstring::npos);
-		if (i == oRules && ruleList) rules = ParseRules(draft.s[i]), ShowRules(std::max(0, FocusedRow(ruleList.get())));
+		if (i == oSwitch && wayLabel) Text(wayLabel.get(), AIMPUI_LABEL_PROPID_TEXT, draft.n[i] ? L"「歌詞切換方式」為「切換」時的設定（與「固定」分開記錄）" : L"「歌詞切換方式」為「固定」時的設定（與「切換」分開記錄）");
+		if (auto l = Rules(i)) l->rules = ParseRules(draft.s[i], l->count), l->Show(std::max(0, FocusedRow(l->list.get())));
 		auto c = ctl[i].get();
 		if (!c) return;
 		switch (kDefs[i].kind) {
@@ -663,7 +725,7 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 			}
 			draft.s[i] = off;
 		}
-		if (i == oRules && ruleList) draft.s[i] = RulesText(rules);
+		if (auto l = Rules(i)) draft.s[i] = RulesText(l->rules);
 		auto c = ctl[i].get();
 		if (!c) return;
 		com_ptr<IAIMPString> v;
@@ -700,6 +762,7 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 			y[p] = 10;
 		}
 		const int left = 12, field = 230, wide = 420;
+		wayLabel = Label(sheet[2].get(), L"way", L"", left, y[2] - 4, wide), y[2] += 18;
 		for (int i = 0; i < oCount; i++) {
 			auto& d = kDefs[i];
 			auto host = sheet[d.page].get();
@@ -735,7 +798,12 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 				if (labelAbove) top += 24;
 			}
 			if (d.kind == kRules) {
-				top = AddRules(host, left, top, wide) + 10;
+				auto& l = i == oRules ? rules : order;
+				l.names = i == oRules ? kActions : kKindNames, l.count = i == oRules ? (int)aCount : (int)kKinds;
+				l.changed = [this] { Changed(); };
+				top = l.Create(*this, host, i == oRules ? L"rule" : L"order", i == oRules, left, top, wide);
+				if (i == oOrder) Label(host, L"orderHint", L"沒寫「強化」的類型，逐字版也算。明顯是別的版本的結果不會優先。", left, top, wide), top += 24;
+				top += 10;
 				continue;
 			}
 			int h = 22;
@@ -810,8 +878,7 @@ struct Page : Object<IAIMPOptionsDialogFrame>, FormBuilder {
 	{
 		for (int i = 0; i < oCount; i++) ctl[i] = nullptr, swatch[i] = nullptr;
 		scripts.clear();
-		ruleList = nullptr, ruleAction = nullptr;
-		for (auto& t : ruleText) t = nullptr;
+		rules.Close(), order.Close(), wayLabel = nullptr;
 		for (HWND& p : preview) if (p) DestroyWindow(std::exchange(p, nullptr));
 		UnregisterClassW(L"AimpESLyricPreview", hInst);
 		over = false;

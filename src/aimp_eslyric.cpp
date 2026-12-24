@@ -16,7 +16,7 @@
 #pragma comment(linker, "/export:AIMPPluginGetHeader=_AIMPPluginGetHeader@4")
 
 static const wchar_t* const kClass = L"AimpESLyricWindow";
-enum { WM_LYRICS = WM_APP + 1, WM_MENU, ID_SHOW = 1, ID_LOCK, ID_NEXT, ID_SEARCH, ID_SAVE, ID_OPTIONS, ID_SHIFT, ID_OPEN = 50, ID_BATCH };
+enum { WM_LYRICS = WM_APP + 1, WM_MENU, ID_SHOW = 1, ID_LOCK, ID_NEXT, ID_SEARCH, ID_EDIT, ID_SAVE, ID_OPTIONS, ID_SHIFT, ID_OPEN = 50, ID_BATCH };
 
 HINSTANCE hInst;
 IAIMPCore* core;
@@ -280,8 +280,13 @@ struct Worker {
 
 // ---------- drawing, shared by the desktop window and the preview on the settings page ----------
 struct Painter {
-	enum Shape { kPlain, kKaraoke, kKaraokeRefs }; // plain: rows 0 and 1. karaoke: 0 = line, 1 = its reference, 2 = next line, 3 = its reference
-	struct Block { wstring row[4]; float sung = -1; int shape = kPlain; bool operator==(const Block&) const = default; }; // what is on screen; sung: karaoke progress in characters, -1 = off
+	enum Shape { kPlain, kPlainRef, kPair, kPairRefs }; // plain: rows 0 and 1 (kPlainRef: 1 is there even if only one line is to be shown). pair: 0 and 1 = a line and its reference, 2 and 3 = another one
+	struct Block { // what is on screen
+		wstring row[4];
+		float sung = -1; // karaoke progress in characters, -1 = off
+		int shape = kPlain, lead = 0, waiting = oColUnplayed; // lead: the row being sung, 0 or 2. waiting: colour of the other line of a pair
+		bool operator==(const Block&) const = default;
+	};
 	struct Turn { Block old; ULONGLONG from = 0; float done = 1; }; // the lines being replaced, since when, and how far (0 to 1); from 0 = none
 	Settings cfg;
 	com_ptr<ID2D1Factory> d2d;
@@ -302,17 +307,18 @@ struct Painter {
 		const float s = (float)cfg.n[oFontSize];
 		std::fill(size, size + 4, 0.f), std::fill(top, top + 4, 0.f);
 		size[0] = s, top[0] = s * .1f;
-		if (!cfg.n[oTwoLines]) return s * 1.75f;
-		if (shape == kPlain) return size[1] = s * .7f, top[1] = s * 1.6f + cfg.n[oLineGap], s * 2.9f + cfg.n[oLineGap];
+		if (!cfg.n[oTwoLines] && shape == kPlain) return s * 1.75f;
+		if (shape < kPair) return size[1] = s * .7f, top[1] = s * 1.6f + cfg.n[oLineGap], s * 2.9f + cfg.n[oLineGap];
 		float y = s * .1f;
 		for (int i = 0; i < 4; i++) {
-			if (i % 2 && shape != kKaraokeRefs) continue;
+			if (i % 2 && shape != kPairRefs) continue;
 			if (i) y += cfg.n[i == 2 ? oKGap : oKRefGap];
 			size[i] = s * cfg.n[oKSize1 + i] / 100, top[i] = y;
 			y += size[i] * 1.5f;
 		}
 		return y + s * .1f;
 	}
+	bool Alternates(int shape) const { return cfg.n[oSwitch] && shape >= kPair; } // the two lines are replaced in turn and never trade places
 	int Height(int shape) const { float size[4], top[4]; return (int)Layout(shape, size, top); }
 	// Names from the font dialog are GDI ones ("Segoe UI Semibold"); DirectWrite wants family + weight.
 	void ResolveFont()
@@ -412,7 +418,7 @@ struct Painter {
 			brush->SetColor(back);
 			rt->FillRectangle({ 0, 0, (float)sz.cx, (float)sz.cy }, brush.get());
 		}
-		auto rows = [&](const Block& t, float dx, float dy, float alpha) {
+		auto rows = [&](const Block& t, float dx, float dy, float alpha, int first, int last) {
 			float size[4], top[4];
 			com_ptr<ID2D1Layer> layer; // fades text and outline as one
 			if (alpha <= 0) return;
@@ -420,15 +426,28 @@ struct Painter {
 			bool fade = alpha < 1 && SUCCEEDED(rt->CreateLayer(nullptr, layer.put()));
 			if (fade) rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), alpha), layer.get());
 			Layout(t.shape, size, top);
-			for (int i = 0; i < 4; i++)
-				if (size[i]) DrawRow(t.row[i], size[i], top[i], width, cfg.n[i > (t.shape ? 1 : 0) ? oAlign2 : oAlign1], cfg.s[i == 0 ? oColHi : i == 2 ? oColUnplayed : oColRow2], i ? -1 : t.sung);
+			for (int i = first; i < last; i++)
+				if (size[i]) DrawRow(t.row[i], size[i], top[i], width, cfg.n[i > (t.shape < kPair ? 0 : 1) ? oAlign2 : oAlign1], cfg.s[i == t.lead ? oColHi : i % 2 ? oColRow2 : t.waiting], i == t.lead ? t.sung : -1);
 			if (fade) rt->PopLayer();
 		};
 		const float x = turn && turn->from ? turn->done : 1;
-		float e = cfg.n[oLineAnim] == 1 ? Bezier(cfg.s[oLineCurve], x) : x * x * (3 - 2 * x), dx = 0, dy = 0;
-		if (cfg.n[oLineAnim] == 1) dx = width * ((cfg.n[oLineDir] == 3) - (cfg.n[oLineDir] == 2)), dy = (float)sz.cy * ((cfg.n[oLineDir] == 1) - (cfg.n[oLineDir] == 0));
-		if (x < 1) rows(turn->old, dx * e, dy * e, 1 - 1.5f * e); // mostly gone before the new lines show, so they stay readable
-		rows(now, dx * (e - 1), dy * (e - 1), 1.5f * e - .5f);
+		const float e = cfg.n[oLineAnim] == 1 ? Bezier(cfg.s[oLineCurve], x) : x * x * (3 - 2 * x);
+		auto change = [&](int first, int last, float height) {
+			float dx = 0, dy = 0;
+			if (cfg.n[oLineAnim] == 1) dx = width * ((cfg.n[oLineDir] == 3) - (cfg.n[oLineDir] == 2)), dy = height * ((cfg.n[oLineDir] == 1) - (cfg.n[oLineDir] == 0));
+			if (x < 1) rows(turn->old, dx * e, dy * e, 1 - 1.5f * e, first, last); // mostly gone before the new lines show, so they stay readable
+			rows(now, dx * (e - 1), dy * (e - 1), 1.5f * e - .5f, first, last);
+		};
+		if (x < 1 && Alternates(now.shape) && turn->old.shape == now.shape) { // only the line that is replaced moves, inside its own half
+			float size[4], top[4], height = Layout(now.shape, size, top), middle = top[2] - cfg.n[oKGap] / 2.f;
+			for (int i = 0; i < 4; i += 2) {
+				if (std::equal(now.row + i, now.row + i + 2, turn->old.row + i)) { rows(now, 0, 0, 1, i, i + 2); continue; }
+				rt->SetTransform(m);
+				rt->PushAxisAlignedClip({ 0, i ? middle : 0, width, i ? height : middle }, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+				change(i, i + 2, i ? height - middle : middle);
+				rt->PopAxisAlignedClip();
+			}
+		} else change(0, 4, (float)sz.cy);
 		if (SUCCEEDED(rt->EndDraw())) return true;
 		rt = nullptr; // device lost: a new one on the next draw
 		return false;
@@ -454,6 +473,7 @@ struct Desktop : Painter {
 	POINT base{}; // where the window is with two plain lines; it grows from there for four
 	Turn turn;
 	SearchForm search;
+	EditForm edit;
 	Batch batch;
 
 	bool Create()
@@ -483,6 +503,7 @@ struct Desktop : Painter {
 			if (!place.empty()) Adopt(s, t);
 			return place;
 		};
+		edit.wnd = wnd, edit.save = search.save;
 		batch.saved = [this](auto& s, auto& t) { Adopt(s, t); };
 		worker.Start(wnd);
 		StartTimer();
@@ -491,6 +512,7 @@ struct Desktop : Painter {
 	void Destroy()
 	{
 		Flush();
+		edit.Leave(MB_YESNO), edit.Close();
 		search.Close();
 		batch.runner.Stop(), batch.dialog = nullptr;
 		afterMenu.clear();
@@ -661,34 +683,39 @@ struct Desktop : Painter {
 		int state = player->GetState(), now = 0, at = 0; // 0 stopped, 1 paused, 2 playing
 		bool playing = state && SUCCEEDED(player->GetPosition(&sec)), want = playing && cfg.n[oShow] && (state == 2 || !cfg.n[oHidePaused]);
 		Block b;
-		if (!lines.empty() && cfg.n[oTwoLines] && (cfg.n[oKaraoke] == 2 || (cfg.n[oKaraoke] == 1 && hasWords))) b.shape = hasRefs && cfg.n[oShowRef] ? kKaraokeRefs : kKaraoke;
-		wstring& second = b.row[b.shape ? 2 : 1]; // the next line, or a note in its place
+		const bool two = cfg.n[oTwoLines], refs = hasRefs && cfg.n[oShowRef], karaoke = cfg.n[oKaraoke] == 2 || (cfg.n[oKaraoke] == 1 && hasWords);
+		if (!lines.empty() && two && (karaoke || cfg.n[oSwitch])) b.shape = refs ? kPairRefs : kPair;
+		if (!lines.empty() && !two && refs) b.shape = kPlainRef;
+		if (!karaoke) b.waiting = oColRow2;
 		now = (int)(sec * 1000);
 		if (playing && unsaved && cfg.n[oSaveMode] == 2 && (picked || !HasTagLyrics(song, cfg.Lookup())) && (now >= 60000 || (song.ms > 0 && now >= song.ms / 3))) SaveNow();
+		auto next = lines.upper_bound(now);
+		at = (int)std::distance(lines.begin(), next);
+		if (Alternates(b.shape)) b.lead = at % 2 ? 0 : 2; // odd lines at the top, even ones at the bottom
+		wstring *first = &b.row[b.lead], *second = &b.row[b.shape < kPair ? 1 : 2 - b.lead]; // second: the next line, or a note in its place. Each is followed by its reference
 		if (lines.empty()) {
 			want &= !cfg.n[oHideNoLyrics] && !song.title.empty();
 			b.row[0] = song.artist.empty() ? song.title : song.artist + L" - " + song.title;
 		} else if (want) {
-			auto next = lines.upper_bound(now);
-			at = (int)std::distance(lines.begin(), next);
 			if (next != lines.begin()) {
 				auto& [start, cur] = *std::prev(next);
-				if (cur.size() > 0) b.row[0] = cur[0].text, b.sung = Sung(cur[0], start, next == lines.end() ? song.ms : next->first, now);
-				if (cur.size() > 1 && cfg.n[oShowRef]) b.row[1] = cur[1].text;
+				if (cur.size() > 0) first[0] = cur[0].text, b.sung = Sung(cur[0], start, next == lines.end() ? song.ms : next->first, now);
+				if (cur.size() > 1 && cfg.n[oShowRef]) first[1] = cur[1].text;
 			}
-			if (second.empty() && next != lines.end() && !next->second.empty()) {
-				second = next->second[0].text;
-				if (b.shape && next->second.size() > 1) b.row[3] = next->second[1].text;
+			if (two && second->empty() && next != lines.end() && !next->second.empty()) {
+				second[0] = next->second[0].text;
+				if (b.shape == kPairRefs && next->second.size() > 1) second[1] = next->second[1].text;
 			}
 		}
 		if (moved && GetTickCount64() - moved > 5000) SaveNow();
-		if (GetTickCount64() < noteUntil && cfg.n[oTwoLines]) { // with a single line the lyrics themselves have to stay visible
+		const bool room = two || b.shape == kPlainRef; // with a single row the lyrics themselves have to stay visible
+		if (GetTickCount64() < noteUntil && room) {
 			wchar_t t[40];
 			swprintf_s(t, shifted ? L"歌詞調%s %.1f 秒" : L"歌詞時間已還原", shifted > 0 ? L"快" : L"慢", abs(shifted) / 1000.f);
-			second = t, b.row[3].clear();
+			second[0] = t, second[1].clear();
 		}
-		if (searching) (cfg.n[oTwoLines] ? second : b.row[0]) = L"搜尋中…", b.row[3].clear();
-		if (searching && !cfg.n[oTwoLines]) b.sung = -1;
+		if (searching && room) second[0] = L"搜尋中…", second[1].clear();
+		else if (searching) b.row[0] = L"搜尋中…", b.sung = -1;
 		if (want && cfg.n[oHideFull] && FullscreenApp()) want = false;
 		// While it is being hidden the window keeps its last text.
 		if (want && b != view) {
@@ -760,6 +787,7 @@ struct Desktop : Painter {
 		AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 		AppendMenuW(m, song.title.empty() ? MF_GRAYED : 0, ID_NEXT, L"歌詞不對，換下一個搜尋結果");
 		AppendMenuW(m, song.title.empty() || !IsFile(song) ? MF_GRAYED : 0, ID_SEARCH, L"搜尋歌詞…");
+		AppendMenuW(m, song.title.empty() || !IsFile(song) ? MF_GRAYED : 0, ID_EDIT, L"編輯歌詞…");
 		const std::pair<int, const wchar_t*> shifts[] = { { 1000, L"歌詞調快 1 秒" }, { 500, L"歌詞調快 0.5 秒" }, { -500, L"歌詞調慢 0.5 秒" }, { -1000, L"歌詞調慢 1 秒" } };
 		AppendMenuW(m, unsaved ? 0 : MF_GRAYED, ID_SAVE, L"儲存歌詞");
 		AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -775,6 +803,7 @@ struct Desktop : Painter {
 		if (id == ID_LOCK) cfg.Set(oLocked, !cfg.n[oLocked]), dirty = true;
 		if (id == ID_NEXT) Ask(true);
 		if (id == ID_SEARCH) OpenSearch(song);
+		if (id == ID_EDIT) Flush(), edit.Open(song, text, ActiveWindow());
 		if (id == ID_SAVE && unsaved) SaveNow();
 		if (id >= ID_SHIFT && id < ID_OPEN && !lines.empty()) Move(shifts[id - ID_SHIFT].first);
 		com_ptr<IAIMPServiceOptionsDialog> d;
@@ -867,7 +896,7 @@ struct Plugin : Object<IAIMPPlugin> {
 			p.cfg = s, p.cfg.n[oTwoLines] = 1;
 			p.ResolveFont();
 			Painter::Block b{ { L"已播放歌詞 未播放歌詞", L"第二行歌詞 Lyrics うた" }, 6 };
-			if (karaoke) b = { { L"已播放歌詞 未播放歌詞", L"第一句的參照行（翻譯）", L"下一句歌詞 Lyrics うた", L"第二句的參照行（翻譯）" }, 6, Painter::kKaraokeRefs };
+			if (karaoke) b = { { L"已播放歌詞 未播放歌詞", L"第一句的參照行（翻譯）", L"下一句歌詞 Lyrics うた", L"第二句的參照行（翻譯）" }, 6, Painter::kPairRefs };
 			float k = std::min(1.f, sz.cy / (float)p.Height(b.shape)); // big fonts are scaled down to fit
 			p.Draw(dc, sz, sz.cx / k, b, Painter::Color(s.n[oHoverColor], hover ? s.n[oHoverAlpha] / 100.f : 0), D2D1::Matrix3x2F::Scale(k, k), true);
 		};

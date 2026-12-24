@@ -58,13 +58,13 @@ struct Runner {
 };
 
 struct FormEvents : Object<IAIMPUIFormEvents> {
-	Step closing;
+	std::function<bool()> closing; // false = stay open
 	GUID Iid() const override { return IID_IAIMPUIFormEvents; }
 	void WINAPI OnActivated(IAIMPUIForm*) override {}
 	void WINAPI OnDeactivated(IAIMPUIForm*) override {}
 	void WINAPI OnCreated(IAIMPUIForm*) override {}
 	void WINAPI OnDestroyed(IAIMPUIForm*) override {}
-	void WINAPI OnCloseQuery(IAIMPUIForm*, BOOL* can) override { *can = TRUE; closing(); }
+	void WINAPI OnCloseQuery(IAIMPUIForm*, BOOL* can) override { *can = closing(); }
 	void WINAPI OnLocalize(IAIMPUIForm*) override {}
 	void WINAPI OnShortCut(IAIMPUIForm*, WORD, WORD, BOOL*) override {}
 };
@@ -95,7 +95,7 @@ struct SearchForm : FormBuilder {
 		if (FAILED(core->QueryInterface(IID_IAIMPServiceUI, ui.put_void()))) return false;
 		com_ptr<FormEvents> ev;
 		ev.copy_from(new FormEvents);
-		ev->closing = [this] { runner.Stop(); PostStep(runner.wnd, [this] { Close(); }); }; // not from inside its own event
+		ev->closing = [this] { runner.Stop(); PostStep(runner.wnd, [this] { Close(); }); return true; }; // not from inside its own event
 		if (FAILED(ui->CreateForm(owner, 0, MakeStr(L"aimp_eslyric_search").get(), ev.get(), &form))) return false;
 		const int w = 900, h = 560;
 		MONITORINFO mi{ sizeof mi };
@@ -129,7 +129,7 @@ struct SearchForm : FormBuilder {
 		auto events = new ListEvents;
 		events->focused = [this] { if (!choosing) touched = true; Show(); };
 		events->chosen = [this] { Use(); };
-		list = List(form, L"list", events, { { L"標題", 145 }, { L"演出者", 100 }, { L"專輯", 75 }, { L"來源", 65 }, { L"類型", 105 }, { L"符合度", 54 } });
+		list = List(form, L"list", events, { { L"標題", 120 }, { L"演出者", 80 }, { L"專輯", 60 }, { L"來源", 60 }, { L"類型", 170 }, { L"符合度", 54 } });
 		Place(list.get(), 0, 0, 500, 100, ualClient);
 		return true;
 	}
@@ -176,7 +176,7 @@ struct SearchForm : FormBuilder {
 					all[i].Look();
 					post([this, i, h = all[i]] { hits[i] = h; Rows(); });
 				}
-				post([this, step] { Suggest(); if (step == 2) Status(hits.empty() ? L"找不到歌詞，可以改標題或演出者再搜尋" : L"搜尋完成，共 " + std::to_wstring(hits.size()) + L" 筆。雙擊可直接儲存並使用"); });
+				post([this, step] { if (step == 2) Arrange(); Suggest(); if (step == 2) Status(hits.empty() ? L"找不到歌詞，可以改標題或演出者再搜尋" : L"搜尋完成，共 " + std::to_wstring(hits.size()) + L" 筆。雙擊可直接儲存並使用"); });
 			}
 		});
 	}
@@ -209,10 +209,33 @@ struct SearchForm : FormBuilder {
 		}
 		Show();
 	}
+	void Arrange() // the kinds of the user's own order go to the top, once all of them are known
+	{
+		const auto order = options().order;
+		const bool jp = IsJapanese(hits, tagged);
+		const auto h = Focused();
+		const ptrdiff_t old = h ? h - hits.data() : -1;
+		std::vector<std::pair<int, ptrdiff_t>> places; // the higher the better, old position
+		for (auto& x : hits) places.push_back({ x.c.accepted ? std::max(3, x.Worth(jp, IsClose(hits, x), order)) : 3, &x - hits.data() });
+		std::stable_sort(places.begin(), places.end(), [](auto& a, auto& b) { return a.first > b.first; });
+		if (places.empty() || places[0].first == 3) return;
+		std::vector<Hit> sorted;
+		int focus = -1;
+		for (auto& [worth, i] : places) {
+			if (i == old) focus = (int)sorted.size();
+			sorted.push_back(hits[i]);
+		}
+		choosing = true;
+		list->Clear(), hits.clear(), Add(sorted);
+		choosing = true;
+		if (auto n = Node(list.get(), focus)) list->SetFocused(n.get());
+		choosing = false;
+		Show();
+	}
 	void Suggest()
 	{
 		com_ptr<IAIMPUITreeListNode> root, n;
-		int best = BestHit(hits, IsJapanese(hits, tagged));
+		int best = BestHit(hits, IsJapanese(hits, tagged), options().order);
 		if (touched || best < 0 || FAILED(list->GetRootNode(IID_IAIMPUITreeListNode, root.put_void())) || FAILED(root->Get(best, IID_IAIMPUITreeListNode, n.put_void()))) return;
 		choosing = true;
 		list->SetFocused(n.get());
@@ -250,5 +273,75 @@ struct SearchForm : FormBuilder {
 		wstring place = save(song, h->c.text, !saved); // only what was there before this window is worth a backup
 		saved |= !place.empty();
 		Status(place.empty() ? L"儲存失敗，請確認歌詞資料夾可以寫入" : L"已儲存到：" + place);
+	}
+};
+
+// The text of one song's lyrics, times included, to be changed by hand.
+struct EditForm : FormBuilder {
+	HWND wnd = nullptr; // runs posted steps
+	Song song;
+	wstring before; // what the memo held when it was opened or last saved
+	bool crlf = false, saved = false;
+	com_ptr<IAIMPUIMemo> memo;
+	com_ptr<IAIMPUILabel> status;
+	std::function<wstring(Song&, const wstring&, bool backup)> save; // returns the place, empty = failed
+
+	void Close()
+	{
+		memo = nullptr, status = nullptr;
+		if (form) form->Release(FALSE);
+		form = nullptr, ui = nullptr;
+	}
+	bool Save()
+	{
+		wstring shown = Value(memo.get()), t = shown;
+		std::erase(t, L'\r');
+		if (!IsSynced(t) && MessageBoxW(form->GetHandle(), L"有時間標記的歌詞不到 5 行。這樣的歌詞下次播放時不會被採用，還可能被自動搜尋的結果取代。\n\n仍要儲存嗎？", L"編輯歌詞", MB_ICONWARNING | MB_OKCANCEL) != IDOK) return false;
+		if (crlf) t = std::regex_replace(t, std::wregex(L"\n"), L"\r\n");
+		wstring place = save(song, t, !saved); // only what was there before this window is worth a backup
+		Text(status.get(), AIMPUI_LABEL_PROPID_TEXT, place.empty() ? L"儲存失敗，請確認歌詞資料夾可以寫入" : L"已儲存到：" + place);
+		if (place.empty()) return false;
+		before = shown, saved = true;
+		return true;
+	}
+	// False: the user goes on editing.
+	bool Leave(UINT buttons = MB_YESNOCANCEL)
+	{
+		if (!form || Value(memo.get()) == before) return true;
+		int answer = MessageBoxW(form->GetHandle(), (L"「" + song.title + L"」的歌詞有修改還沒儲存，要儲存嗎？").c_str(), L"編輯歌詞", MB_ICONQUESTION | buttons);
+		return answer == IDNO || (answer == IDYES && Save());
+	}
+	void Open(const Song& s, const wstring& text, HWND owner)
+	{
+		if (form && s.path == song.path) return (void)SetForegroundWindow(form->GetHandle());
+		if (!Leave()) return;
+		Close();
+		if (FAILED(core->QueryInterface(IID_IAIMPServiceUI, ui.put_void()))) return;
+		com_ptr<FormEvents> ev;
+		ev.copy_from(new FormEvents);
+		ev->closing = [this] {
+			if (!Leave()) return false;
+			PostStep(wnd, [this] { Close(); }); // not from inside its own event
+			return true;
+		};
+		if (FAILED(ui->CreateForm(owner, 0, MakeStr(L"aimp_eslyric_edit").get(), ev.get(), &form))) return;
+		const int w = 620, h = 620;
+		MONITORINFO mi{ sizeof mi };
+		GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY), &mi);
+		Place(form, (mi.rcWork.left + mi.rcWork.right - w) / 2, (mi.rcWork.top + mi.rcWork.bottom - h) / 2, w, h);
+		form->SetPlacementConstraints({ 0, 0, 300, 400 });
+		Text(form, AIMPUI_FORM_PROPID_CAPTION, L"編輯歌詞 - " + (s.artist.empty() ? s.title : s.artist + L" - " + s.title));
+		auto bottom = Make<IAIMPUIPanel>(form, IID_IAIMPUIPanel, L"bottom");
+		bottom->SetValueAsInt32(AIMPUI_PANEL_PROPID_BORDERS, 0);
+		Place(bottom.get(), 0, 0, w, 42, ualBottom);
+		Button(bottom.get(), L"save", L"儲存", 10, 9, 80, 25, [this] { Save(); });
+		status = Label(bottom.get(), L"status", L"格式：[分:秒.毫秒]歌詞；翻譯用同樣的時間另起一行", 102, 13, w - 120);
+		memo = Make<IAIMPUIMemo>(form, IID_IAIMPUIMemo, L"text");
+		Place(memo.get(), 0, 0, w, 100, ualClient);
+		song = s, saved = false, crlf = text.find(L"\r\n") != wstring::npos;
+		Text(memo.get(), AIMPUI_BASEEDIT_PROPID_TEXT, std::regex_replace(text, std::wregex(L"\r?\n"), L"\r\n"));
+		before = Value(memo.get());
+		form->SetValueAsInt32(AIMPUI_CONTROL_PROPID_VISIBLE, 1);
+		SetForegroundWindow(form->GetHandle());
 	}
 };

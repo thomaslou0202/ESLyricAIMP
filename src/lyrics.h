@@ -37,6 +37,7 @@ struct Options { // the lookup half of the settings page
 	int minScore = 60;
 	fs::path scripts; // folder with searcher/, parser/ and lib/; empty = none
 	wstring scriptsOff; // file names, one per line
+	std::vector<int> order; // LyricKind, the most wanted first; empty = the built-in choice
 	bool operator==(const Options&) const = default;
 };
 struct Candidate { wstring title, artist, neteaseId, text; double score = 0; bool accepted = false; wstring source; int rank = 0; wstring album; };
@@ -148,7 +149,7 @@ struct Rule {
 	bool operator==(const Rule&) const = default;
 };
 // One rule per line, every field closed by 0x1F, so that spaces at the end of a field survive the ini file.
-inline std::vector<Rule> ParseRules(const wstring& s)
+inline std::vector<Rule> ParseRules(const wstring& s, int count = aCount)
 {
 	std::vector<Rule> out;
 	std::wistringstream in(s);
@@ -158,7 +159,7 @@ inline std::vector<Rule> ParseRules(const wstring& s)
 		Rule r;
 		std::getline(row, on, L'\x1f'), std::getline(row, action, L'\x1f'), std::getline(row, r.name, L'\x1f'), std::getline(row, r.a, L'\x1f'), std::getline(row, r.b, L'\x1f');
 		r.on = on == L"1", r.action = _wtoi(action.c_str());
-		if (!action.empty() && r.action >= 0 && r.action < aCount) out.push_back(r);
+		if (!action.empty() && r.action >= 0 && r.action < count) out.push_back(r);
 	}
 	return out;
 }
@@ -456,24 +457,41 @@ inline bool Save(const Song& s, const wstring& text, const Options& o)
 }
 
 // ---------- results as the search window lists them ----------
+// What the user can put in order on the 歌詞搜尋 page. The numbers are saved: add new kinds at the end.
+enum LyricKind { kWords, kWordsPair, kWordsChinese, kWordsOriginal, kPairOfTexts, kChinese, kOriginal, kRomaji, kKinds }; // kWords...: with times inside the lines
+inline const wchar_t* const kKindNames[kKinds] = { L"強化歌詞（不限語言）", L"強化歌詞（原文＋中譯）", L"強化歌詞（中文）", L"強化歌詞（原文）", L"原文＋中譯", L"中文", L"原文", L"羅馬字／僅翻譯" };
 struct Hit {
 	Candidate c;
-	bool loaded = false, synced = false, pair = false; // pair: two texts for some line
+	bool loaded = false, synced = false, pair = false, enhanced = false; // pair: two texts for some line. enhanced: times inside the lines
 	int japanese = 0, other = 0; // LangRank for either kind of song
 	void Look() // slow, so not on the main thread
 	{
 		auto l = ParseLrc(c.text);
 		loaded = true, synced = l.size() >= 5;
 		pair = std::any_of(l.begin(), l.end(), [](auto& x) { return x.second.size() > 1; });
+		enhanced = std::any_of(l.begin(), l.end(), [](auto& x) { return !x.second.empty() && std::any_of(x.second[0].words.begin(), x.second[0].words.end(), [&](auto& w) { return w.first > 0 && w.first < (int)x.second[0].text.size(); }); });
 		japanese = LangRank(c.text, true), other = LangRank(c.text, false);
 	}
 	int Rank(bool jp) const { return !synced ? 0 : jp ? japanese : other; }
-	const wchar_t* Kind(bool jp) const
+	int Plain(bool jp) const { return Rank(jp) == 3 ? (pair ? kPairOfTexts : kChinese) : Rank(jp) == 2 ? kOriginal : kRomaji; }
+	bool Is(int kind, bool jp) const
+	{
+		if (!synced || (kind <= kWordsOriginal && !enhanced)) return false;
+		return kind == kWords || (kind <= kWordsOriginal ? kind - kWordsPair + kPairOfTexts : kind) == Plain(jp);
+	}
+	// How much it is wanted: LangRank, or more than that for the kinds in the user's order. Being of a good kind does not make up for being another version (not close).
+	int Worth(bool jp, bool close, const std::vector<int>& order) const
+	{
+		for (size_t i = 0; close && i < order.size(); i++) if (Is(order[i], jp)) return 3 + int(order.size() - i);
+		return std::min(Rank(jp), close ? 3 : 2);
+	}
+	wstring Kind(bool jp) const
 	{
 		if (!loaded) return L"載入中…";
 		if (c.text.empty()) return L"沒有歌詞";
 		if (!synced) return L"沒有時間軸";
-		return Rank(jp) == 3 ? (pair ? L"原文＋中譯" : L"中文") : Rank(jp) == 2 ? L"原文" : L"羅馬字／僅翻譯";
+		wstring kind = kKindNames[Plain(jp)];
+		return enhanced ? L"強化歌詞（" + kind + L"）" : kind;
 	}
 };
 // About as close as the closest one: the others can be a different song or version.
@@ -486,11 +504,11 @@ inline bool IsJapanese(const std::vector<Hit>& hits, bool tagged)
 	return tagged || std::any_of(hits.begin(), hits.end(), [&](auto& h) { return h.japanese > 1 && IsClose(hits, h); });
 }
 // Preferred kind first, then the earlier one: hits are kept by source and closeness. -1 = nothing usable.
-inline int BestHit(const std::vector<Hit>& hits, bool jp)
+inline int BestHit(const std::vector<Hit>& hits, bool jp, const std::vector<int>& order = {})
 {
 	int best = -1, top = 0;
 	for (int i = 0; i < (int)hits.size(); i++) {
-		int rank = !hits[i].c.accepted ? 0 : std::min(hits[i].Rank(jp), IsClose(hits, hits[i]) ? 3 : 2);
+		int rank = !hits[i].c.accepted ? 0 : hits[i].Worth(jp, IsClose(hits, hits[i]), order);
 		if (rank > top) top = rank, best = i;
 	}
 	return best;
@@ -603,7 +621,7 @@ struct Finder {
 			if (!_wcsicmp(i->path().extension().c_str(), L".js") && (all || (L"\n" + o.scriptsOff + L"\n").find(L"\n" + i->path().filename().wstring() + L"\n") == wstring::npos)) r.push_back(i->path());
 		return r;
 	}
-	// All scripts side by side. An automatic search is over as soon as one finds an acceptable result of the best kind.
+	// All scripts side by side. An automatic search is over as soon as one finds a close result of the best kind.
 	void RunScripts(const Song& s, const Options& o, bool manual, std::vector<Candidate>& out)
 	{
 		std::mutex m;
@@ -630,8 +648,11 @@ struct Finder {
 					if (s.ms && (end > s.ms + 10000 || end < s.ms * 2 / 5)) c.accepted = false;
 					c.accepted &= c.score * 100 >= o.minScore;
 					c.source = file.stem();
+					Hit h{ c };
+					h.Look();
 					std::lock_guard g(m);
-					if (c.accepted && !manual && LangRank(text, HasKana(s.title + s.artist)) == 3) enough = true;
+					const bool close = std::none_of(out.begin(), out.end(), [&](auto& x) { return x.accepted && x.score > c.score + .1; });
+					if (c.accepted && !manual && h.Worth(HasKana(s.title + s.artist), close, o.order) == Best(o.order)) enough = true;
 					out.push_back(std::move(c));
 				};
 				ScriptRun(e).Run();
@@ -669,27 +690,33 @@ struct Finder {
 	}
 	// Best kind of lyrics first, then NetEase before the others, then the closest match.
 	// Returns whether the first one is of the best kind, so that searching on is pointless.
-	bool Rank(const Song& s, std::vector<Candidate>& list)
+	static int Best(const std::vector<int>& order) { return 3 + (int)order.size(); }
+	bool Rank(const Song& s, std::vector<Candidate>& list, const std::vector<int>& order = {})
 	{
 		auto closer = [](auto& a, auto& b) { return a.accepted != b.accepted ? a.accepted : a.score > b.score; };
 		std::stable_sort(list.begin(), list.end(), closer);
 		bool japanese = HasKana(s.title + s.artist);
 		int fetched = 0;
+		std::vector<Hit> looks(list.size());
+		auto worth = [&](Candidate& c) {
+			auto& h = looks[&c - list.data()];
+			if (!h.loaded) h.c = c, h.Look();
+			return h.Worth(japanese, c.score >= list[0].score - .1, order);
+		};
 		for (auto& c : list) {
 			if (!c.accepted || aborted()) break;
 			if (c.text.empty() && fetched++ < 5) c.text = Fetch(c); // the rest are not worth a request each
 			if (!IsSynced(c.text)) { c.accepted = false; continue; }
 			japanese |= LangRank(c.text, true) > 1; // kana in any version tells that a Latin-only one is romaji
-			if (LangRank(c.text, japanese) == 3 && c.score >= list[0].score - .1) break;
+			if (worth(c) == Best(order)) break;
 		}
-		// A translation does not make up for a version of clearly different length.
-		for (auto& c : list) c.rank = !c.accepted || c.text.empty() ? 0 : std::min(LangRank(c.text, japanese), c.score >= list[0].score - .1 ? 3 : 2);
+		for (auto& c : list) c.rank = !c.accepted || c.text.empty() ? 0 : worth(c);
 		std::stable_sort(list.begin(), list.end(), [&](auto& a, auto& b) {
 			if (a.accepted != b.accepted || !a.accepted) return closer(a, b);
 			if (a.rank != b.rank) return a.rank > b.rank;
 			return a.neteaseId.empty() != b.neteaseId.empty() ? b.neteaseId.empty() : a.score > b.score;
 		});
-		return !list.empty() && list[0].rank == 3;
+		return !list.empty() && list[0].rank == Best(order);
 	}
 	wstring Pick(std::vector<Candidate>& list, int& index, bool manual, const wstring& current, Candidate* used)
 	{
@@ -702,7 +729,7 @@ struct Finder {
 		}
 		return L"";
 	}
-	// Automatic: accepted candidates only, one source after the other until there is an original with a translation.
+	// Automatic: accepted candidates only, one source after the other until there is one of the best kind.
 	// Manual: every source, starting at `index`, which comes back as the position used.
 	Song listedSong;
 	Options listedFor;
@@ -714,7 +741,7 @@ struct Finder {
 			int first = 0;
 			for (int step = 0; step < 3 && !aborted(); step++) {
 				step == 0 ? SearchNetEase(s, o, list) : step == 1 ? SearchLrcLib(s, o, list) : RunScripts(s, o, false, list);
-				if (Rank(s, list)) break;
+				if (Rank(s, list, o.order)) break;
 			}
 			return Pick(list, first, false, current, used);
 		}
@@ -723,7 +750,7 @@ struct Finder {
 			SearchNetEase(s, o, listed);
 			SearchLrcLib(s, o, listed);
 			RunScripts(s, o, true, listed);
-			Rank(s, listed);
+			Rank(s, listed, o.order);
 			listedSong = s, listedFor = o;
 			if (aborted()) return listed.clear(), L"";
 		}

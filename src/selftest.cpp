@@ -34,8 +34,14 @@ int wmain(int argc, wchar_t** argv)
 			return h;
 		};
 		auto en = hit(L"love", L"愛情", .9), en1 = hit(L"love", nullptr, .95), other = hit(L"こい", L"愛情", .6), ja = hit(L"こい", nullptr, .9);
-		assert(!IsJapanese({ en, other }, false) && wstring(en.Kind(false)) == L"原文＋中譯" && BestHit({ en1, en }, false) == 1); // a far result says nothing about the song
-		assert(IsJapanese({ en1, ja }, false) && wstring(en1.Kind(true)) == L"羅馬字／僅翻譯" && BestHit({ en1, ja }, true) == 1);
+		assert(!IsJapanese({ en, other }, false) && en.Kind(false) == L"原文＋中譯" && BestHit({ en1, en }, false) == 1); // a far result says nothing about the song
+		assert(IsJapanese({ en1, ja }, false) && en1.Kind(true) == L"羅馬字／僅翻譯" && BestHit({ en1, ja }, true) == 1);
+		auto word = hit(L"a<00:07>b", L"愛情", .9), last = hit(L"ab<00:07>", L"愛情", .9);
+		assert(word.Kind(false) == L"強化歌詞（原文＋中譯）" && last.Kind(false) == L"原文＋中譯"); // a time at the end of a line says nothing about its words
+		assert(word.Is(kWords, false) && word.Is(kWordsPair, false) && word.Is(kPairOfTexts, false) && !word.Is(kWordsOriginal, false) && !last.Is(kWords, false) && en1.Is(kOriginal, false) && en1.Is(kRomaji, true));
+		auto farWord = hit(L"a<00:07>b", nullptr, .7), nearWord = hit(L"a<00:07>b", nullptr, .85);
+		assert(BestHit({ en, nearWord }, false, { kWords }) == 1 && BestHit({ en, farWord }, false, { kWords }) == 0); // another version is not wanted for being of the right kind
+		assert(BestHit({ en, nearWord, en1 }, false, { kRomaji, kOriginal }) == 1 && BestHit({ en1, en }, false, { kWords }) == BestHit({ en1, en }, false)); // the first of a kind; none found = the usual choice
 		assert(BestHit({ ja, other }, true) == 0 && BestHit({}, true) == -1); // a translation does not make up for being another version
 	}
 	auto near_ = [](float a, float b) { return fabsf(a - b) < .002f; };
@@ -89,7 +95,16 @@ int wmain(int argc, wchar_t** argv)
 		assert(LangRank(both, false) == 3 && LangRank(kana, false) == 2 && LangRank(roma, true) == 1 && LangRank(roma2, true) == 1);
 		assert(LangRank(lrc({ L"我等你" }), false) == 3 && LangRank(roma, false) == 2 && LangRank(L"[00:01]作词 : a\n" + roma, false) == 2);
 		Finder fd([] { return false; });
-		auto top = [&](std::vector<Candidate> v) { for (auto& c : v) c.accepted = true; fd.Rank({ L"", L"Title", L"X" }, v); return v[0].source; };
+		auto top = [&](std::vector<Candidate> v, std::vector<int> order = {}, bool* done = nullptr) {
+			for (auto& c : v) c.accepted = true;
+			bool best = fd.Rank({ L"", L"Title", L"X" }, v, order);
+			if (done) *done = best;
+			return v[0].source;
+		};
+		bool done;
+		std::vector<Candidate> three{ { L"", L"", L"", both, 1, true, L"b" }, { L"", L"", L"", kana, .95, true, L"k" }, { L"", L"", L"", L"[00:01]君<00:02>を\n" + kana, .95, true, L"w" } };
+		assert(top(three, {}, &done) == L"b" && done && top(three, { kWords }, &done) == L"w" && done && top(three, { kChinese, kOriginal }, &done) == L"k" && !done); // not done: the first kind may still turn up elsewhere
+		assert(top({ three[0], three[1] }, { kWords }, &done) == L"b" && !done);
 		assert(top({ { L"", L"", L"", roma, 1, true, L"r" }, { L"", L"", L"", kana, .8, true, L"k" }, { L"", L"", L"", both, .95, true, L"b" } }) == L"b");
 		assert(top({ { L"", L"", L"", roma, 1, true, L"r" }, { L"", L"", L"", kana, .8, true, L"k" } }) == L"k");
 		assert(top({ { L"", L"", L"", kana, 1, true, L"k" }, { L"", L"", L"", both, .7, true, L"far" } }) == L"k");
@@ -149,6 +164,7 @@ int wmain(int argc, wchar_t** argv)
 		winrt::init_apartment();
 		Options o;
 		if (argc > 2) o.scripts = argv[2];
+		if (argc > 4) o.order = { _wtoi(argv[4]) }; // the kind to look for first
 		if (argc > 3 && !wcscmp(argv[3], L"-online")) o.files = o.tags = false, o.scriptsOff = L"netease.js\nlrclib.js\nmusixmatch.js";
 		else if (argc > 3) { // this script alone
 			o.netease = o.lrclib = o.files = o.tags = false;
@@ -164,7 +180,7 @@ int wmain(int argc, wchar_t** argv)
 			if (t.empty()) t = f.Find(x, o, idx, false, L"", &c), src = !c.source.empty() ? c.source : c.neteaseId.empty() ? L"lrclib" : L"163";
 			std::lock_guard g(m);
 			(t.empty() ? next : src == L"local" ? local : online) += t.empty() ? 0 : 1;
-			puts(winrt::to_string((t.empty() ? L"MISS   " : src + L"  ") + x.title + L" | " + x.artist + L"  =>  " + c.title + L" | " + c.artist + L"  " + std::to_wstring(c.score).substr(0, 4) + L"  rank " + std::to_wstring(t.empty() ? 0 : LangRank(t, HasKana(x.title + x.artist + t))) + L"  " + std::to_wstring((GetTickCount64() - began) / 100) + L"ds").c_str());
+			puts(winrt::to_string((t.empty() ? L"MISS   " : src + L"  ") + x.title + L" | " + x.artist + L"  =>  " + c.title + L" | " + c.artist + L"  " + std::to_wstring(c.score).substr(0, 4) + [&] { Hit h{ c }; h.c.text = t, h.Look(); return L"  " + h.Kind(HasKana(x.title + x.artist + t)); }() + L"  rank " + std::to_wstring(t.empty() ? 0 : LangRank(t, HasKana(x.title + x.artist + t))) + L"  " + std::to_wstring((GetTickCount64() - began) / 100) + L"ds").c_str());
 		}
 	});
 	for (auto& t : pool) t.join();
